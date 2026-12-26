@@ -2,6 +2,7 @@
 
 use Wazza\SyncModelToCrm\Http\Controllers\CrmProviders\HubSpotController;
 use Wazza\SyncModelToCrm\Http\Controllers\CrmProviders\PipedriveController;
+use Wazza\SyncModelToCrm\Http\Controllers\CrmProviders\SalesforceController;
 
 return [
     // Main switch. When off, nothing is sent to any CRM.
@@ -120,8 +121,41 @@ return [
                     'access_token'  => env('SYNC_MODEL_TO_CRM_PROVIDER_PIPEDRIVE_SANDBOX_TOKEN'),
                 ],
             ],
+            'salesforce' => [
+                'controller' => SalesforceController::class,
+                'api_version' => env('SYNC_MODEL_TO_CRM_PROVIDER_SALESFORCE_API_VERSION', 'v68.0'),
+
+                // false: a local `null` is left out, so the value in Salesforce stays.
+                // true:  a local `null` clears the value in Salesforce.
+                'clear_null_values' => env('SYNC_MODEL_TO_CRM_PROVIDER_SALESFORCE_CLEAR_NULL_VALUES', false),
+
+                // CRM object type => local table name (singular or plural)
+                'object_table_mapping' => [
+                    'contact'     => 'user',
+                    'account'     => 'entity',
+                    'lead'        => 'lead',
+                    'opportunity' => 'order',
+                    'case'        => 'ticket',
+                    'product'     => 'product',
+                ],
+
+                // `baseuri` is your My Domain url, e.g. https://yourcompany.my.salesforce.com
+                // Use the client id and secret of an external client app with the client credentials
+                // flow enabled. Or set an `access_token` that you manage yourself.
+                'production' => [
+                    'baseuri'       => env('SYNC_MODEL_TO_CRM_PROVIDER_SALESFORCE_PRODUCTION_URI'),
+                    'client_id'     => env('SYNC_MODEL_TO_CRM_PROVIDER_SALESFORCE_PRODUCTION_CLIENT_ID'),
+                    'client_secret' => env('SYNC_MODEL_TO_CRM_PROVIDER_SALESFORCE_PRODUCTION_CLIENT_SECRET'),
+                    'access_token'  => env('SYNC_MODEL_TO_CRM_PROVIDER_SALESFORCE_PRODUCTION_TOKEN'),
+                ],
+                'sandbox' => [
+                    'baseuri'       => env('SYNC_MODEL_TO_CRM_PROVIDER_SALESFORCE_SANDBOX_URI'),
+                    'client_id'     => env('SYNC_MODEL_TO_CRM_PROVIDER_SALESFORCE_SANDBOX_CLIENT_ID'),
+                    'client_secret' => env('SYNC_MODEL_TO_CRM_PROVIDER_SALESFORCE_SANDBOX_CLIENT_SECRET'),
+                    'access_token'  => env('SYNC_MODEL_TO_CRM_PROVIDER_SALESFORCE_SANDBOX_TOKEN'),
+                ],
+            ],
             // more providers to follow...
-            'salesforce' => null,
             'zohocrm' => null,
         ]
     ],

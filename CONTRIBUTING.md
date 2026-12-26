@@ -2,7 +2,7 @@
 
 Thank you for considering to contribute to `sync-model-to-crm` 💖
 
-We are always open for code improvements, suggestions and especially additional CRM providers. The current release supports HubSpot and Pipedrive (in `src/Http/Controllers/CrmProviders/`), but feel free to fork and contribute accordingly. See [Adding a CRM Provider](README.md#adding-a-crm-provider) to get started.
+We are always open for code improvements, suggestions and especially additional CRM providers. The current release supports HubSpot, Pipedrive and Salesforce (in `src/Http/Controllers/CrmProviders/`), but feel free to fork and contribute accordingly. See [Adding a CRM Provider](README.md#adding-a-crm-provider) to get started.
 
 Please note that this project is released with a [Code of Conduct](https://github.com/wazzac/sync-model-to-crm/blob/main/CODE_OF_CONDUCT.md). By participating you agree to abide by its terms.
 

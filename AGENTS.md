@@ -4,7 +4,7 @@ Guidance for coding agents working in this repository. This is the single shared
 
 ## Project
 
-`wazza/sync-model-to-crm`: a Laravel 12 and 13 package (PHP ^8.2, namespace `Wazza\SyncModelToCrm`) that keeps Eloquent models in sync with CRM records. It supports HubSpot and Pipedrive.
+`wazza/sync-model-to-crm`: a Laravel 12 and 13 package (PHP ^8.2, namespace `Wazza\SyncModelToCrm`) that keeps Eloquent models in sync with CRM records. It supports HubSpot, Pipedrive and Salesforce.
 
 This package writes to other people's live CRM data. A wrong match overwrites somebody's customer, and a missed match creates a duplicate. Treat changes to loading, matching, association removal and deleting with particular care.
 
@@ -31,7 +31,7 @@ composer audit                                 # also runs in CI
 
 1. **Entry points**: the traits `HasCrmSync` (manual), `ShouldSyncToCrmOnSave` and `ShouldSyncToCrmOnDelete` (automatic), the `SyncModelToCrm` facade, the `sync-modeltocrm:sync` command, and `Jobs/SyncModelToCrmJob`. The automatic traits go through `Helpers/CrmSyncDispatcher`, which picks the queue or an inline sync.
 2. **`Http/Controllers/CrmSyncController`** is the provider-independent service. Despite the namespace it isn't an HTTP controller, and the package has no routes. It loops over the model's environments and providers, decides on the action, and maintains the id mapping and associations.
-3. **`Http/Controllers/CrmProviders/HubSpotController`** and **`PipedriveController`** implement `Http/Contracts/CrmControllerInterface`, and are the only code that talks to a CRM. They share `Concerns/InteractsWithCrm`: the loaded records, http client, timeouts and retries.
+3. **`Http/Controllers/CrmProviders/HubSpotController`**, **`PipedriveController`** and **`SalesforceController`** implement `Http/Contracts/CrmControllerInterface`, and are the only code that talks to a CRM. They share `Concerns/InteractsWithCrm`: the loaded records, http client, timeouts and retries.
 4. **`Models/SmtcExternalKeyLookup`** maps a local model to its CRM record, per provider and environment.
 
 ### Which action runs
@@ -66,6 +66,16 @@ By the mapped id first. If the CRM returns 404, or there is no mapping, by the u
 - **Types are strict**: numeric strings are rejected, so `propertyValue()` converts the known numeric fields.
 - **Redirects are off**, because Guzzle would forward the `x-api-token` header to another host.
 
+### Salesforce
+
+- Uses the **REST API** with plain Guzzle. The official guide is a PDF: `https://resources.docs.salesforce.com/latest/latest/en-us/sfdc/pdf/api_rest.pdf`. The docs website blocks automated requests.
+- **`setup()` sends requests**: a login and a describe of the object, because values and SOQL literals depend on the field type. Both are cached, the token encrypted. A `401` gets a new token once.
+- **SOQL is built as text**, so `soqlLiteral()` must escape or check every value, and `fieldType()` must accept every field name first.
+- **Only a 404 with `NOT_FOUND` or `ENTITY_IS_DELETED` counts as not found.** A wrong url gives a 404 too.
+- **A create returns only the id, and an update nothing**, so the loaded record is updated locally.
+- **There is no association API.** `associate()` sets a lookup field such as `AccountId`.
+- **`UNABLE_TO_LOCK_ROW` and `REQUEST_LIMIT_EXCEEDED` are temporary**, although their status is 400 and 403. Hence `$retryable` in `CrmApiException`.
+
 ## Rules
 
 - **Never treat an API error as "not found".** Only a real 404 or an empty search result may lead to a create. Anything else must throw, otherwise an outage creates duplicates.
@@ -91,7 +101,7 @@ By the mapped id first. If the CRM returns 404, or there is no mapping, by the u
 ## Conventions
 
 - Include a test with code changes. Tests use Pest and in-memory SQLite through Testbench.
-- `tests/Fixtures/FakeHubSpotController.php` runs the real HubSpot client against queued responses, and `FakePipedriveController.php` shares its queue and history. Queue them with the helpers in `tests/Pest.php` (`hubspot()`, `record()`, `found()`), and assert on `sent()` and `sentBody()`. A request without a queued response fails.
+- `tests/Fixtures/FakeHubSpotController.php` runs the real HubSpot client against queued responses, and `FakePipedriveController.php` and `FakeSalesforceController.php` share its queue and history. Queue them with the helpers in `tests/Pest.php` (`hubspot()`, `record()`, `found()`), and assert on `sent()` and `sentBody()`. A request without a queued response fails.
 - Prefix PR titles with `Feat` or `Fix` (`CONTRIBUTING.md`).
 - CI runs on `main` and `develop/**`. Release work uses `develop/vX.Y.Z` branches, with commit messages prefixed by the branch name.
 - Record user-facing changes in `CHANGELOG.md` under the release version, and keep `README.md`, `.env.example` and the config comments accurate when behaviour changes.

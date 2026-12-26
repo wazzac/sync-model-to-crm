@@ -10,6 +10,7 @@ use Orchestra\Testbench\TestCase as OrchestraTestCase;
 use Wazza\SyncModelToCrm\Providers\SyncModelToCrmServiceProvider;
 use Wazza\SyncModelToCrm\Tests\Fixtures\FakeHubSpotController;
 use Wazza\SyncModelToCrm\Tests\Fixtures\FakePipedriveController;
+use Wazza\SyncModelToCrm\Tests\Fixtures\FakeSalesforceController;
 
 abstract class TestCase extends OrchestraTestCase
 {
@@ -65,5 +66,11 @@ abstract class TestCase extends OrchestraTestCase
         $app['config']->set('sync_modeltocrm.api.providers.hubspot.production.access_token', 'production-token');
         $app['config']->set('sync_modeltocrm.api.providers.pipedrive.controller', FakePipedriveController::class);
         $app['config']->set('sync_modeltocrm.api.providers.pipedrive.sandbox.access_token', 'pipedrive-token');
+        $app['config']->set('sync_modeltocrm.api.providers.salesforce.controller', FakeSalesforceController::class);
+        $app['config']->set('sync_modeltocrm.api.providers.salesforce.sandbox', [
+            'baseuri' => 'https://acme.my.salesforce.com', 'client_id' => 'client', 'client_secret' => 'sf-secret',
+        ]);
+        $app['config']->set('cache.default', 'array');
+        $app['config']->set('app.key', 'base64:' . base64_encode(str_repeat('k', 32)));
     }
 }

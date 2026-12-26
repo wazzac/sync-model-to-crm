@@ -17,12 +17,14 @@ class CrmApiException extends SyncModelToCrmException
      * @param int $statusCode The HTTP status code, or 0 when there was no response
      * @param string|null $responseBody The raw response body. May contain personal data!
      * @param Throwable|null $previous
+     * @param bool|null $retryable `null` to decide by the status code
      */
     public function __construct(
         string $message,
         private readonly int $statusCode = 0,
         private readonly ?string $responseBody = null,
-        ?Throwable $previous = null
+        ?Throwable $previous = null,
+        private readonly ?bool $retryable = null
     ) {
         parent::__construct($message, $statusCode, $previous);
     }
@@ -54,8 +56,10 @@ class CrmApiException extends SyncModelToCrmException
      */
     public function isRetryable(): bool
     {
-        return $this->statusCode === 0
+        return $this->retryable ?? (
+            $this->statusCode === 0
             || $this->statusCode >= 500
-            || in_array($this->statusCode, [408, 409, 423, 429, 477], true);
+            || in_array($this->statusCode, [408, 409, 423, 429, 477], true)
+        );
     }
 }

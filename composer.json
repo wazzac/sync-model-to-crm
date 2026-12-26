@@ -1,12 +1,13 @@
 {
     "name": "wazza/sync-model-to-crm",
-    "description": "Keep Laravel Eloquent models in sync with your CRM, including associations, deletes and queued syncs. Supports HubSpot and Pipedrive.",
+    "description": "Keep Laravel Eloquent models in sync with your CRM, including associations, deletes and queued syncs. Supports HubSpot, Pipedrive and Salesforce.",
     "type": "library",
     "keywords": [
         "laravel",
         "crm",
         "hubspot",
         "pipedrive",
+        "salesforce",
         "sync",
         "eloquent",
         "contacts",
