@@ -2,73 +2,65 @@
 
 namespace Wazza\SyncModelToCrm\Tests;
 
+use GuzzleHttp\Handler\MockHandler;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Schema;
 use Orchestra\Testbench\TestCase as OrchestraTestCase;
-use Illuminate\Foundation\Testing\DatabaseMigrations;
-use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Wazza\SyncModelToCrm\Providers\SyncModelToCrmServiceProvider;
-use Wazza\SyncModelToCrm\Models\SmtcExternalKeyLookup;
+use Wazza\SyncModelToCrm\Tests\Fixtures\FakeHubSpotController;
 
 abstract class TestCase extends OrchestraTestCase
 {
-    use DatabaseMigrations, DatabaseTransactions;
+    use RefreshDatabase;
 
     /**
-     * Setup the test environment.
-     *
-     * @return void
+     * Setup the test environment. Without queued responses, any HubSpot request fails the test.
      */
     protected function setUp(): void
     {
+        FakeHubSpotController::$mock = new MockHandler();
+        FakeHubSpotController::$history = [];
+
         parent::setUp();
-
-        $this->loadMigrationsFrom(__DIR__ . '/../database/migrations');
-        // $this->withFactories(__DIR__ . '/../database/factories');
     }
 
     /**
-     * Add the package provider
-     *
-     * @param $app
-     * @return array
+     * Create the tables of the test models. The package loads its own migration.
      */
-    protected function getPackageProviders($app)
+    protected function defineDatabaseMigrations(): void
     {
-        return [
-            SyncModelToCrmServiceProvider::class,
-        ];
+        Schema::create('entities', function (Blueprint $table) {
+            $table->id();
+            $table->string('name')->nullable();
+            $table->string('website')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('users', function (Blueprint $table) {
+            $table->id();
+            $table->string('name')->nullable();
+            $table->string('email')->nullable();
+            $table->foreignId('entity_id')->nullable();
+            $table->foreignId('reseller_id')->nullable();
+            $table->timestamps();
+            $table->softDeletes();
+        });
     }
 
-    /**
-     * Define environment setup.
-     *
-     * @param  \Illuminate\Foundation\Application $app
-     * @return void
-     */
-    protected function getEnvironmentSetUp($app)
+    protected function getPackageProviders($app): array
     {
-        $app['config']->set('database.default', 'testdb');
-        $app['config']->set('database.connections.testdb', [
+        return [SyncModelToCrmServiceProvider::class];
+    }
+
+    protected function defineEnvironment($app): void
+    {
+        $app['config']->set('database.default', 'testing');
+        $app['config']->set('database.connections.testing', [
             'driver' => 'sqlite',
-            'database' => __DIR__ . '/testdb.sqlite',
+            'database' => ':memory:',
             'prefix' => '',
         ]);
-        $app['config']->set('sync_modeltocrm.db.primary_key_format', env('SYNC_MODEL_TO_CRM_DB_PRIMARY_KEY_FORMAT', 'int'));
-        $app['config']->set('sync_modeltocrm.logging.level', env('SYNC_MODEL_TO_CRM_LOG_LEVEL'));
-        $app['config']->set('sync_modeltocrm.logging.indicator', env('SYNC_MODEL_TO_CRM_LOG_INDICATOR'));
-        $app['config']->set('sync_modeltocrm.api.provider', env('SYNC_MODEL_TO_CRM_PROVIDER'));
-        $app['config']->set('sync_modeltocrm.api.environment', env('SYNC_MODEL_TO_CRM_ENVIRONMENT'));
-        $app['config']->set('sync_modeltocrm.hash.salt', env('SYNC_MODEL_TO_CRM_HASH_SALT'));
-        $app['config']->set('sync_modeltocrm.hash.algo', env('SYNC_MODEL_TO_CRM_HASH_ALGO'));
-        $app['config']->set('sync_modeltocrm.api.providers.hubspot.sandbox.access_token', env('SYNC_MODEL_TO_CRM_PROVIDER_HUBSPOT_SANDBOX_TOKEN'));
-    }
-
-    /**
-     * Define aliases for the package
-     */
-    protected function getPackageAliases($app)
-    {
-        return [
-            'config' => 'Illuminate\Config\Repository'
-        ];
+        $app['config']->set('sync_modeltocrm.api.providers.hubspot.controller', FakeHubSpotController::class);
+        $app['config']->set('sync_modeltocrm.api.providers.hubspot.production.access_token', 'production-token');
     }
 }

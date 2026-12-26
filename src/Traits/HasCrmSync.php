@@ -3,6 +3,7 @@
 namespace Wazza\SyncModelToCrm\Traits;
 
 use Wazza\SyncModelToCrm\Http\Controllers\CrmSyncController;
+use Wazza\SyncModelToCrm\Jobs\SyncModelToCrmJob;
 
 /**
  * Include the below trait in your model to enable CRM sync functionality
@@ -15,8 +16,9 @@ use Wazza\SyncModelToCrm\Http\Controllers\CrmSyncController;
  * Example used in a model:
  * public function save(array $options = [])
  * {
- *     parent::save($options);
+ *     $saved = parent::save($options);
  *     $this->syncToCrmPatch();
+ *     return $saved;
  * }
  *
  * Example used in a controller:
@@ -30,7 +32,7 @@ trait HasCrmSync
     /**
      * Initiate a `Sync Model to CRM` process
      *
-     * @param string|array|null $action Options: array [create, update, delete, restore], or single string action (blank array will default to patch actions... aka insert/update)
+     * @param string|array|null $actions Options: array [create, update, delete, restore], or single string action (blank array will default to patch actions... aka insert/update)
      * @param bool $associations Options: true, false (process the associations of the related model)
      * @param string|array|null $environment Specific environment to action. `null` will follow the config or model setup guidelines.
      * @param string|array|null $provider Specific provider to action. `null` will follow the config or model setup guidelines.
@@ -56,6 +58,27 @@ trait HasCrmSync
         $crmSync->setActions($actions);
         $crmSync->setModel($model);
         $crmSync->execute($associations, $environment, $provider);
+    }
+
+    /**
+     * Sync the model to the CRM on the queue. Takes the same arguments as `syncToCrm()`.
+     * The model must still exist, so use `syncToCrmDelete()` for hard deletes.
+     *
+     * @param string|array|null $actions
+     * @param bool $associations
+     * @param string|array|null $environment
+     * @param string|array|null $provider
+     * @return void
+     */
+    public function syncToCrmQueued(
+        array|string|null $actions = null,
+        bool $associations = true,
+        string|array|null $environment = null,
+        string|array|null $provider = null
+    ): void {
+        if (config('sync_modeltocrm.enabled', true)) {
+            SyncModelToCrmJob::dispatch($this, $actions, $associations, $environment, $provider);
+        }
     }
 
     // --------------------------------------------
