@@ -1,46 +1,98 @@
 <?php
 
-/*
-|--------------------------------------------------------------------------
-| Test Case
-|--------------------------------------------------------------------------
-|
-| The closure you provide to your test functions is always bound to a specific PHPUnit test
-| case class. By default, that class is "PHPUnit\Framework\TestCase". Of course, you may
-| need to change it using the "uses()" function to bind a different classes or traits.
-|
-*/
+use GuzzleHttp\Psr7\Response;
+use Wazza\SyncModelToCrm\Models\SmtcExternalKeyLookup;
+use Wazza\SyncModelToCrm\Tests\Fixtures\FakeHubSpotController;
+use Wazza\SyncModelToCrm\Tests\TestCase;
 
-// uses(Tests\TestCase::class)->in('Feature');
-uses(\Wazza\SyncModelToCrm\Tests\TestCase::class)->in('Unit', 'Feature');
+uses(TestCase::class)->in('Unit', 'Feature');
 
 /*
 |--------------------------------------------------------------------------
-| Expectations
+| Helpers
 |--------------------------------------------------------------------------
-|
-| When you're writing tests, you often need to check that values meet certain conditions. The
-| "expect()" function gives you access to a set of "expectations" methods that you can use
-| to assert different things. Of course, you may extend the Expectation API at any time.
-|
 */
 
-expect()->extend('toBeOne', function () {
-    return $this->toBe(1);
-});
-
-/*
-|--------------------------------------------------------------------------
-| Functions
-|--------------------------------------------------------------------------
-|
-| While Pest is very powerful out-of-the-box, you may have some testing code specific to your
-| project that you don't want to repeat in every file. Here you can also expose helpers as
-| global functions to help you to reduce the number of lines of code in your test files.
-|
-*/
-
-function something()
+/** Queue the HubSpot responses, in the order the requests are expected */
+function hubspot(Response ...$responses): void
 {
-    // ..
+    FakeHubSpotController::$mock->append(...$responses);
+}
+
+function json(array $body, int $status = 200, array $headers = []): Response
+{
+    return new Response($status, ['Content-Type' => 'application/json'] + $headers, json_encode($body));
+}
+
+/** A single CRM record */
+function record(string $id, array $properties = [], int $status = 200): Response
+{
+    return json([
+        'id' => $id,
+        'properties' => (object) $properties,
+        'createdAt' => '2026-01-01T00:00:00Z',
+        'updatedAt' => '2026-01-01T00:00:00Z',
+        'archived' => false,
+    ], $status);
+}
+
+/** Search results: ['id' => [properties]] */
+function found(array $records = []): Response
+{
+    return json([
+        'total' => count($records),
+        'results' => array_map(fn ($id) => json_decode((string) record((string) $id, $records[$id])->getBody()), array_keys($records)),
+    ]);
+}
+
+/** Associations: ['object id' => [type ids]] */
+function associations(array $associations = [], ?string $after = null): Response
+{
+    return json([
+        'results' => array_map(fn ($id) => [
+            'toObjectId' => $id,
+            'associationTypes' => array_map(fn ($type) => ['category' => 'HUBSPOT_DEFINED', 'typeId' => $type, 'label' => null], $associations[$id]),
+        ], array_keys($associations)),
+    ] + ($after ? ['paging' => ['next' => ['after' => $after]]] : []));
+}
+
+function associated(): Response
+{
+    return json(['fromObjectTypeId' => '0-1', 'fromObjectId' => 1, 'toObjectTypeId' => '0-2', 'toObjectId' => 2, 'labels' => []], 201);
+}
+
+function hubspotError(int $status, string $message = 'Something went wrong', string $category = 'ERROR'): Response
+{
+    return json(['status' => 'error', 'message' => $message, 'category' => $category, 'correlationId' => 'corr-1'], $status);
+}
+
+/** The requests that were sent, e.g. ['POST /crm/v3/objects/contacts'] */
+function sent(): array
+{
+    return array_map(
+        fn ($entry) => $entry['request']->getMethod() . ' ' . $entry['request']->getUri()->getPath(),
+        FakeHubSpotController::$history
+    );
+}
+
+function sentRequest(int $index): Psr\Http\Message\RequestInterface
+{
+    return FakeHubSpotController::$history[$index]['request'];
+}
+
+function sentBody(int $index): array
+{
+    return json_decode((string) sentRequest($index)->getBody(), true);
+}
+
+/** Map a model to a CRM record */
+function mapToCrm($model, string $crmId, string $type = 'contact', string $environment = 'sandbox'): void
+{
+    SmtcExternalKeyLookup::updateKeyLookup((string) $model->getKey(), $model->getTable(), 'hubspot', $environment, $type, $crmId);
+}
+
+function crmId($model, string $environment = 'sandbox'): ?string
+{
+    return SmtcExternalKeyLookup::object($model->getTable(), (string) $model->getKey())
+        ->where('ext_environment', $environment)->value('ext_object_id');
 }

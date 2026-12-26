@@ -98,7 +98,7 @@ class SmtcExternalKeyLookup extends Model
     }
 
     /**
-     * Get the lookup object by the internal object type and id, or create it if it doesn't exist.
+     * Get the lookup object of an internal object in one provider environment, or create it if it doesn't exist.
      * @param string $objectType The local object type.
      * @param string $objectId The local object ID.
      * @param string $extProvider The external provider.
@@ -118,12 +118,12 @@ class SmtcExternalKeyLookup extends Model
         // load the record or create it
         return self::firstOrCreate([
             'object_type' => $objectType,
-            'object_id' => $objectId
-        ], [
+            'object_id' => $objectId,
             'ext_provider' => $extProvider,
             'ext_object_type' => $extObjectType,
-            'ext_object_id' => $extObjectId,
             'ext_environment' => $extEnvironment
+        ], [
+            'ext_object_id' => $extObjectId
         ]);
     }
 

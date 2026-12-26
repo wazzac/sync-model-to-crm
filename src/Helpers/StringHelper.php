@@ -13,9 +13,9 @@ class StringHelper
     public static function hash(string $string): string
     {
         return hash_hmac(
-            config('dom_translate.hash.algo'),
+            config('sync_modeltocrm.hash.algo'),
             $string,
-            config('dom_translate.hash.salt')
+            config('sync_modeltocrm.hash.salt')
         );
     }
 }

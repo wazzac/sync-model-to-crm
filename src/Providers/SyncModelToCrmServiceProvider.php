@@ -3,6 +3,7 @@
 namespace Wazza\SyncModelToCrm\Providers;
 
 use Illuminate\Support\ServiceProvider as BaseServiceProvider;
+use Wazza\SyncModelToCrm\Console\Commands\SyncCommand;
 use Wazza\SyncModelToCrm\Http\Controllers\CrmSyncController;
 
 class SyncModelToCrmServiceProvider extends BaseServiceProvider
@@ -25,6 +26,13 @@ class SyncModelToCrmServiceProvider extends BaseServiceProvider
 
         // Load the migrations
         $this->loadMigrationsFrom($this->dbMigrationsPath());
+
+        // Register the commands
+        if ($this->app->runningInConsole()) {
+            $this->commands([
+                SyncCommand::class,
+            ]);
+        }
     }
 
     /**
@@ -38,10 +46,14 @@ class SyncModelToCrmServiceProvider extends BaseServiceProvider
             'sync_modeltocrm'
         );
 
-        // Register the singleton service the package provides.
-        $this->app->singleton(CrmSyncController::class, function () {
+        // Not a singleton: the controller holds the model and actions of a single sync,
+        // which must not leak into the next one (e.g. in queue workers or Octane).
+        $this->app->bind(CrmSyncController::class, function () {
             return new CrmSyncController();
         });
+
+        // Used by the facade
+        $this->app->bind('sync-model-to-crm', CrmSyncController::class);
     }
 
     /**

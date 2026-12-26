@@ -5,22 +5,31 @@ namespace Wazza\SyncModelToCrm\Http\Controllers;
 use Wazza\SyncModelToCrm\Http\Controllers\BaseController;
 use Wazza\SyncModelToCrm\Models\SmtcExternalKeyLookup;
 use Wazza\SyncModelToCrm\Http\Contracts\CrmControllerInterface;
-use Illuminate\Support\Facades\App;
+use Wazza\SyncModelToCrm\Http\Contracts\SupportsRestore;
+use Wazza\SyncModelToCrm\Events\ModelSyncedToCrm;
+use Wazza\SyncModelToCrm\Events\ModelSyncToCrmFailed;
+use Wazza\SyncModelToCrm\Exceptions\ConfigurationException;
+use Wazza\SyncModelToCrm\Exceptions\CrmApiException;
+use Wazza\SyncModelToCrm\Exceptions\SyncModelToCrmException;
+use Wazza\SyncModelToCrm\Helpers\CrmObjectType;
+use Wazza\SyncModelToCrm\Helpers\DateAttribute;
+use Closure;
+use DateTimeInterface;
+use Illuminate\Contracts\Cache\LockProvider;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Contracts\Container\BindingResolutionException;
-use Psr\Container\NotFoundExceptionInterface;
-use Psr\Container\ContainerExceptionInterface;
-use Exception;
+use Illuminate\Support\Facades\Cache;
+use Throwable;
 
 /**
  * Sync Class CrmSyncController
  * Example: app(CrmSyncController::class)->setModel($user)->execute();
  *
+ * Despite the namespace this isn't an HTTP controller, but the service that runs a sync. It holds the
+ * state of a single sync, so get a new one from the container for every model.
+ *
  * @package Wazza\SyncModelToCrm\Http\Controllers
- * @version 1.0.0
- * @todo convert the log class to be injected into the controller instead of using the facade
  */
-
 class CrmSyncController extends BaseController
 {
     // single execute() actions
@@ -28,6 +37,10 @@ class CrmSyncController extends BaseController
     public const EXEC_ACTION_UPDATE = 'update';
     public const EXEC_ACTION_DELETE = 'delete';
     public const EXEC_ACTION_RESTORE = 'restore';
+
+    // how long a sync may keep the lock on an unmapped model, and how long another one waits for it
+    private const LOCK_SECONDS = 300;
+    private const LOCK_WAIT_SECONDS = 10;
 
     // set attempt actions
     private $attemptCreate = false;
@@ -117,28 +130,35 @@ class CrmSyncController extends BaseController
     private $associateRules = [];
 
     /**
+     * Throw failed CRM requests? `null` will take the default from the config file.
+     *
+     * @var bool|null
+     */
+    private $throwOnFailure = null;
+
+    /**
+     * The log identifier without the model class
+     *
+     * @var string
+     */
+    private $baseLogIdentifier;
+
+    /**
      * Create a new CrmSyncController instance and define the log identifier (blank will create a new one)
      *
      * @param string|null $logIdentifier
      * @param array|string|null $actions - null/default to patch (insert or update)
-     * @return void
-     * @throws BindingResolutionException
-     * @throws NotFoundExceptionInterface
-     * @throws ContainerExceptionInterface
      */
     public function __construct(?string $logIdentifier = null, array|string|null $actions = null)
     {
         // parent constructor
         parent::__construct($logIdentifier);
 
-        // set all actions to false
-        $this->setAttemptAll(false);
+        // remember the identifier, because every model appends its class to it
+        $this->baseLogIdentifier = $this->logger->getLogIdentifier();
 
-        // make sure actions is an array
+        // set the actions
         $this->setActions($actions);
-
-        // anything else to do here?
-        // ...
     }
 
     // --------------------------------------------------------------
@@ -146,9 +166,9 @@ class CrmSyncController extends BaseController
     // --------------------------------------------------------------
 
     /**
-     * Set the actions to be executed
+     * Set the actions to be executed. Replaces any actions set before.
      *
-     * @param array|string|null $actions - default to config value
+     * @param array|string|null $actions - null/default to patch (insert or update)
      * @return $this
      */
     public function setActions(array|string|null $actions = null): self
@@ -163,7 +183,8 @@ class CrmSyncController extends BaseController
             $actions = [$actions];
         }
 
-        // loop the actions and set the attempt actions
+        // start clean, then loop the actions and set the attempt actions
+        $this->setAttemptAll(false);
         foreach ($actions as $action) {
             switch ($action) {
                 case self::EXEC_ACTION_CREATE:
@@ -210,7 +231,7 @@ class CrmSyncController extends BaseController
         // set the property mappings
         $this->propertyMapping = $propertyMapping;
         // if the array is a single dimension array, then convert it into a multi-dimensional array with '{default provider}' as the key
-        if (count($this->propertyMapping) === count($this->propertyMapping, COUNT_RECURSIVE)) {
+        if (!empty($this->propertyMapping) && empty(array_filter($this->propertyMapping, 'is_array'))) {
             $this->propertyMapping = [config('sync_modeltocrm.api.provider') => $this->propertyMapping];
         }
         $this->logger->infoLow('Crm Mapping: `' . json_encode($this->propertyMapping) . '`');
@@ -228,7 +249,7 @@ class CrmSyncController extends BaseController
         // set the unique filters
         $this->uniqueFilters = $uniqueFilters;
         // if the array is a single dimension array, then convert it into a multi-dimensional array with '{default provider}' as the key
-        if (count($this->uniqueFilters) === count($this->uniqueFilters, COUNT_RECURSIVE)) {
+        if (!empty($this->uniqueFilters) && empty(array_filter($this->uniqueFilters, 'is_array'))) {
             $this->uniqueFilters = [config('sync_modeltocrm.api.provider') => $this->uniqueFilters];
         }
         $this->logger->infoLow('Crm Unique Filters: `' . json_encode($this->uniqueFilters) . '`');
@@ -247,6 +268,15 @@ class CrmSyncController extends BaseController
         // -- set the model
         $this->model = $model;
 
+        // -- start without the previous model's identifier
+        $this->logger->setLogIdentifier($this->baseLogIdentifier);
+        if ($this->model === null) {
+            $this->propertyMapping = [];
+            $this->uniqueFilters = [];
+            $this->associateRules = [];
+            return $this;
+        }
+
         // -- log the model set (and set the append to model type)
         $this->logger->setLogIdentifier('[' . get_class($this->model) . ']', true);
         $this->logger->infoLow('Crm Model set. Class: `' . get_class($this->model) . '`, Table: `' . $this->model->getTable() . '`.');
@@ -262,15 +292,47 @@ class CrmSyncController extends BaseController
     }
 
     /**
+     * Get the environments the model syncs to
+     *
+     * @return array<int, string>
+     */
+    public function getEnvironments(): array
+    {
+        return array_values(array_filter((array) $this->environment));
+    }
+
+    /**
+     * Get the providers that have a property mapping
+     *
+     * @return array<int, string>
+     */
+    public function getProviders(): array
+    {
+        return array_map('strval', array_keys(array_filter($this->propertyMapping)));
+    }
+
+    /**
      * Set the Associated Models
      *
-     * @var array $modelCrmAssociateRules
+     * @param array $modelCrmAssociateRules
      * @return $this
      */
     public function setAssociateRules(array $modelCrmAssociateRules = [])
     {
-        $this->associateRules = $modelCrmAssociateRules ?? [];
+        $this->associateRules = $modelCrmAssociateRules;
         $this->logger->infoLow('Crm Associated Model Rules set as: `' . json_encode($this->associateRules) . '`');
+        return $this;
+    }
+
+    /**
+     * Throw a CrmApiException when a CRM request fails, regardless of the `throw_exceptions` config
+     *
+     * @param bool $throw
+     * @return $this
+     */
+    public function throwOnFailure(bool $throw = true): self
+    {
+        $this->throwOnFailure = $throw;
         return $this;
     }
 
@@ -510,14 +572,23 @@ class CrmSyncController extends BaseController
     /**
      * Execute the CRM sync process
      *
+     * Failed CRM requests are logged and announced with the `ModelSyncToCrmFailed` event. They are only
+     * thrown when `throwOnFailure()` or the `throw_exceptions` config is on, and only after all the
+     * environments and providers were processed.
+     *
      * @param bool $associate Should associations be processed
      * @param string|array|null $actionEnvironment This defines the environment to sync to (e.g. production, sandbox, etc.)
      * @param string|array|null $actionProvider This defines the CRM provider to sync to (e.g. hubspot, salesforce, etc.)
      * @return void
-     * @throws Exception
+     * @throws SyncModelToCrmException
      */
     public function execute(bool $associate = false, string|array|null $actionEnvironment = null, string|array|null $actionProvider = null): void
     {
+        if (!config('sync_modeltocrm.enabled', true)) {
+            $this->logger->infoMid('CRM syncing is disabled. Skipping.');
+            return;
+        }
+
         $this->logger->infoMid('------------------------------------------');
         $this->logger->infoMid('----- Execute a new CRM Sync process -----');
 
@@ -525,9 +596,15 @@ class CrmSyncController extends BaseController
         // --- validation -----------------------------------------------
 
         // make sure we have a model to sync
-        if (empty($this->model)) {
+        if ($this->model === null) {
             $this->logger->errorMid('No model provided to sync.');
-            throw new Exception('No model provided to sync.');
+            throw new SyncModelToCrmException('No model provided to sync.');
+        }
+
+        // make sure the model was saved, otherwise the CRM record can't be mapped to it
+        if ($this->model->getKey() === null) {
+            $this->logger->errorMid('The model has no primary key. Save it before syncing.');
+            return;
         }
 
         // make sure we have at least one action to process
@@ -548,398 +625,464 @@ class CrmSyncController extends BaseController
             return;
         }
 
-        // if environment is not an array, convert it to an array
-        if (!is_array($this->environment)) {
-            $this->environment = [$this->environment];
-        }
-
         // --------------------------------------------------------------
         // --- process the CRM sync -------------------------------------
 
-        // loop the crm environments and initiate each CRM sync individually
-        foreach ($this->environment as $environment) {
-            // --------------------------------------------------------------
-            // check if we can process this environment
-            if (!$this->processEnvironment($environment, $actionEnvironment)) {
+        $failure = null;
+
+        // loop the crm environments and providers, and sync each one individually
+        foreach ((array) $this->environment as $environment) {
+            if (!$this->isRequested($environment, $actionEnvironment)) {
                 $this->logger->infoLow('[' . $environment . '] Skipping environment...');
                 continue;
             }
-            $this->logger->infoLow('[' . $environment . '] Commence Crm Sync under the `' . $environment . '` environment.');
 
-            // --------------------------------------------------------------
-            // loop the property mappings
             foreach ($this->propertyMapping as $provider => $mapping) {
-                // --------------------------------------------------------------
-                // --- crm level validation and then binding --------------------
-
-                // check if we can process this provider
-                if (!$this->processProvider($provider, $actionProvider)) {
+                if (!$this->isRequested($provider, $actionProvider)) {
                     $this->logger->infoLow('[' . $environment . '][' . $provider . '] Skipping provider...');
                     continue;
                 }
-
-                // get the object table mapping
-                $configObjectTableMapping = config('sync_modeltocrm.api.providers.' . $provider . '.object_table_mapping');
-                if (empty($configObjectTableMapping)) {
-                    throw new Exception('No provider object table mapping found for `' . $provider . '`.');
+                if (empty($mapping)) {
+                    $this->logger->errorMid('[' . $environment . '][' . $provider . '] No property mappings found to be synced.');
+                    continue;
                 }
 
-                // set the object type to be used
-                // contact, company, deal etc.
-                $objectType = $this->model->syncModelCrmRelatedObject ?? array_search($this->model->getTable(), $configObjectTableMapping);
-
-                // load the correct CRM provider controller
-                $providerController = config('sync_modeltocrm.api.providers.' . $provider . '.controller');
-                if (empty($providerController)) {
-                    $this->logger->errorMid('No provider controller found for `' . $provider . '`.');
-                    throw new Exception('No provider controller found for ' . $provider);
+                try {
+                    $this->syncToProvider($environment, $provider, $mapping, $associate);
+                } catch (CrmApiException $e) {
+                    // one failing environment shouldn't stop the others
+                    $this->logger->errorHigh('[' . $environment . '][' . $provider . '] CRM sync failed for `' . $this->model->getTable() . '` id `' . $this->model->getKey() . '`: ' . $e->getMessage());
+                    event(new ModelSyncToCrmFailed($this->model, $provider, $environment, $e));
+                    $failure = $this->mostRetryable($failure, $e);
                 }
-
-                // bind the Provider Translation Controller with the `Crm Controller Interface`
-                App::bind(CrmControllerInterface::class, $providerController);
-                $this->logger->infoLow('[' . $environment . '][' . $provider . '] Provider Controller ' . $providerController . ' binded to the Crm Class.');
-
-                // --------------------------------------------------------------
-                // -- initiate the crm sync request on the binded provider class
-
-                /**
-                 * initiate the crm sync request on the binded provider class
-                 * @var CrmControllerInterface $crmObject
-                 */
-                $crmObject = App::make(CrmControllerInterface::class);
-
-                // connect to the crm provider environment and provide the same log identifier
-                $crmObject->connect($environment, $this->logger->getLogIdentifier() . '[' . $environment . '][' . $provider . ']');
-                $crmObject->logger->infoLow('Connected to Provider environment `' . $environment . '`.');
-
-                // construct the crm property mapping, delete rules and unique filters
-                $crmObject->setup($this->model, $mapping);
-                $crmObject->logger->infoLow('CRM Property Mapping: ' . json_encode($mapping) . '.');
-
-                // look in the object mapping table to see if we can find the crm object primary key
-                $keyLookup = SmtcExternalKeyLookup::where('object_id', $this->model->id)
-                    ->where('object_type', $this->model->getTable())
-                    ->where('ext_provider', $provider)
-                    ->where('ext_environment', $environment)
-                    ->where('ext_object_type', $objectType)
-                    ->first();
-
-                // get the search filters
-                $crmFilters = $this->uniqueFilters[$provider] ?? [];
-
-                // set the filter actual values from the model data
-                $crmFilterData = [];
-                if (!empty($crmFilters)) {
-                    foreach ($crmFilters as $localProperty => $crmProperty) {
-                        $crmFilterData[$crmProperty] = $this->model->{$localProperty} ?? null;
-                    }
-                }
-                $crmObject->logger->infoLow('Crm filter properties set as: ' . json_encode($crmFilterData));
-
-                // get the external object id
-                $extObjectId = $keyLookup->ext_object_id ?? null;
-
-                // load the crm data (if exists)
-                $crmObject->load($extObjectId, $crmFilterData);
-
-                // record processed
-                $recordProcessed = false;
-
-                // define what action is requested (create, update, delete, restore)
-                // -- (1) Patch: create a new record in the CRM -------------------
-                if ($this->shouldPatch()) {
-                    // make sure that we only create if no object could be loaded
-                    // important: model property `syncModelCrmPropertyMapping` should be defined
-                    if ($crmObject->getCrmObjectItem() === null) {
-                        // process insert
-                        $crmObject->logger->infoLow('CRM Object not found. Creating...');
-                        $crmObject->create();
-                    } else {
-                        // process update
-                        $crmObject->logger->infoLow('CRM Object found. Updating...');
-                        $crmObject->update();
-                    }
-                    // set the record processed flag
-                    $recordProcessed = true; // do not attempt to process it again
-                }
-
-                // -- (2) Create: create a new record in the CRM ------------------
-                if (!$this->shouldPatch() && $this->shouldCreate() && !$recordProcessed) {
-                    // make sure that we only create if no object could be loaded
-                    // important: model property `syncModelCrmPropertyMapping` should be defined
-                    if ($crmObject->getCrmObjectItem() === null) {
-                        // process insert
-                        $crmObject->logger->infoLow('CRM Object not found. Creating...');
-                        $crmObject->create();
-                        // set the record processed flag
-                        $recordProcessed = true; // do not attempt to process it again
-                    }
-                }
-
-                // -- (3) Update: update an existing record in the CRM -------------
-                if (!$this->shouldPatch() && $this->shouldUpdate() && !$recordProcessed) {
-                    // make sure that we only create if no object could be loaded
-                    // important: model property `syncModelCrmPropertyMapping` should be defined
-                    if ($crmObject->getCrmObjectItem() !== null) {
-                        // process update
-                        $crmObject->logger->infoLow('CRM Object found. Updating...');
-                        $crmObject->update();
-                        // set the record processed flag
-                        $recordProcessed = true; // do not attempt to process it again
-                    }
-                }
-
-                // -- (4) Delete: delete an existing record in the CRM -------------
-                if ($this->shouldDelete() && $this->model->trashed() && !$recordProcessed) {
-                    // make sure that we only create if no object could be loaded
-                    // important: model property `syncModelCrmDeleteRules` should be defined
-                    if ($crmObject->getCrmObjectItem() !== null) {
-                        // process delete
-                        $crmObject->logger->infoLow('CRM Object found. Deleting...');
-                        $crmObject->delete();
-                        // set the record processed flag
-                        $recordProcessed = true; // do not attempt to process it again
-                    }
-                }
-
-                // -- (5) Restore: restore an existing record in the CRM -----------
-                if ($this->shouldRestore() && !$this->model->trashed() && !$recordProcessed) {
-                    // make sure that we only create if no object could be loaded
-                    // important: model property `syncModelCrmActiveRules` should be defined
-                    if ($crmObject->getCrmObjectItem() !== null) {
-                        // process restore
-                        $crmObject->logger->infoLow('CRM Object found. Restoring...');
-                        $crmObject->update();
-                        // set the record processed flag
-                        $recordProcessed = true; // do not attempt to process it again
-                    }
-                }
-
-                // if the $keyLookup result was empty, then create a new record in the object mapping table
-                $crmRecord = $crmObject->getCrmObjectItem();
-                if (empty($keyLookup) && isset($crmRecord['id']) && !empty($crmRecord['id'])) {
-                    // create a new record in the object mapping table
-                    $keyLookup = new SmtcExternalKeyLookup();
-                    $keyLookup->object_id       = $this->model->id;
-                    $keyLookup->object_type     = $this->model->getTable();
-                    $keyLookup->ext_provider    = $provider;
-                    $keyLookup->ext_environment = $environment;
-                    $keyLookup->ext_object_type = $objectType;
-                    $keyLookup->ext_object_id   = $crmRecord['id'];
-                    $keyLookup->save();
-                    // log it...
-                    $crmObject->logger->infoLow('CRM Object Key Lookup created. `' . $keyLookup->object_id . '` to `' . $keyLookup->ext_object_id . '`');
-                }
-
-                // done, next provider
-                $crmObject->logger->infoLow('CRM Sync completed.');
-
-                // process the associations
-                if ($associate && !empty($this->associateRules)) {
-                    // loop the provided crm objects and models
-                    foreach ($this->associateRules as $associateRule) {
-                        // get the source method name responsible for the associated model
-                        $associatedMethod = $associateRule['assocMethod'] ?? null;
-                        if (empty($associatedMethod)) {
-                            $this->logger->errorMid('No associated model provided, just continue to next modal if applicable.');
-                            continue;
-                        }
-
-                        // get the source model object
-                        $associatedModel = $this->model->{$associatedMethod} ?? null;
-                        if (empty($associatedModel)) {
-                            $this->logger->errorMid('No associated model could be loaded for `' . $associatedMethod . '`, just continue to next modal if applicable.');
-                            continue;
-                        }
-
-                        // locate the crmProvider association rules
-                        $associationSpecs = $associateRule['provider'][$provider] ?? [];
-                        if (empty($associationSpecs)) {
-                            $this->logger->errorMid('No association specs found for `' . $provider . '`, just continue to next modal if applicable.');
-                            continue;
-                        }
-
-                        // get the associated object type
-                        $associatedObject = $associatedModel->syncModelCrmRelatedObject ?? null;
-                        if (empty($associatedObject)) {
-                            $this->logger->errorMid('No associated object type found for `' . $associatedMethod . '`, just continue to next modal if applicable.');
-                            continue;
-                        }
-
-                        // make sure we received the correct object and model structure
-                        if (!array_key_exists($associatedObject, $configObjectTableMapping)) {
-                            $associatedObject = $associatedModel->syncModelCrmRelatedObject ?? array_search($associatedModel->getTable(), $configObjectTableMapping);
-                        }
-
-                        // look if the associated model has already been saved in the object mapping table
-                        $assocKeyLookup = SmtcExternalKeyLookup::where('object_id', $associatedModel->id)
-                            ->where('object_type', $associatedModel->getTable())
-                            ->where('ext_provider', $provider)
-                            ->where('ext_environment', $environment)
-                            ->where('ext_object_type', $associatedObject)
-                            ->first();
-
-                        // if we have no internal mapping for the associated object, then we need to create it
-                        if (empty($assocKeyLookup) || (!empty($assocKeyLookup) && empty($assocKeyLookup->ext_object_id))) {
-                            $crmObject->logger->infoLow('No associated object key lookup found for `' . $associatedObject . '`. Creating...');
-
-                            /**
-                             * @var CrmControllerInterface $crmAssocObject
-                             */
-                            $crmAssocObject = App::make(CrmControllerInterface::class);
-
-                            // connect to the crm provider environment and provide the same log identifier
-                            $crmAssocObject->connect($environment, $crmObject->logger->getLogIdentifier() . '[assoc: ' . $associatedObject . ']');
-                            $crmAssocObject->logger->infoLow('Connected to Provider environment `' . $environment . '`.');
-
-                            // construct the crm property mapping, delete rules and unique filters
-                            $assocMapping = $associatedModel->syncModelCrmPropertyMapping[$provider] ?? [];
-                            $crmAssocObject->setup($associatedModel, $assocMapping);
-                            $crmAssocObject->logger->infoLow('CRM Property Mapping: ' . json_encode($assocMapping) . '.');
-
-                            // get the search filters
-                            $crmAssocFilters = $associatedModel->syncModelCrmUniqueSearch[$provider] ?? [];
-
-                            // set the filter actual values from the model data
-                            $crmAssocFilterData = [];
-                            if (!empty($crmAssocFilters)) {
-                                foreach ($crmAssocFilters as $localProperty => $crmProperty) {
-                                    $crmAssocFilterData[$crmProperty] = $associatedModel->{$localProperty} ?? null;
-                                }
-                            }
-                            $crmAssocObject->logger->infoLow('Crm filter properties set as: ' . json_encode($crmAssocFilterData));
-
-                            // load the crm data (if exists)
-                            $crmAssocObject->load(null, $crmAssocFilterData);
-
-                            // for this we only create
-                            $crmAssocRecord = $crmAssocObject->getCrmObjectItem(); // null on not located
-                            $crmAssocInserted = false;
-                            if (empty($crmAssocRecord)) {
-                                // process insert
-                                $crmAssocObject->logger->infoLow('CRM Object not found. Creating...');
-                                $crmAssocObject->create();
-                                $crmAssocInserted = true;
-                                $crmAssocRecord = $crmAssocObject->getCrmObjectItem();
-                            } else {
-                                // process update
-                                $crmAssocObject->logger->infoLow('CRM Object found. Updating...');
-                                $crmAssocObject->update();
-                            }
-
-                            $crmAssocObject->logger->infoLow('CRM Object ' . ($crmAssocInserted ? 'inserted' : 'updated') . '. id: `' . ($crmAssocRecord['id'] ?? 'err_no_id') . '`.');
-
-                            // create a new record in the object mapping table
-                            if (empty($assocKeyLookup)) {
-                                $assocKeyLookup = new SmtcExternalKeyLookup();
-                                $assocKeyLookup->object_id       = $associatedModel->id;
-                                $assocKeyLookup->object_type     = $associatedModel->getTable();
-                                $assocKeyLookup->ext_provider    = $provider;
-                                $assocKeyLookup->ext_environment = $environment;
-                                $assocKeyLookup->ext_object_type = $associatedObject;
-                            }
-                            $assocKeyLookup->ext_object_id = $crmAssocRecord['id'] ?? null;
-                            $assocKeyLookup->save();
-                            // log it...
-                            $crmAssocObject->logger->infoLow('CRM Object Key Lookup created. `' . $assocKeyLookup->object_id . '` to `' . $assocKeyLookup->ext_object_id . '`');
-
-                            // -- cleanup, onto next provider
-                            $crmAssocObject->disconnect();
-                            unset($crmAssocObject);
-                        } else {
-                            $crmObject->logger->infoLow('CRM Object Key Lookup found. Object ID - `' . $assocKeyLookup->object_id . '` to CRM ID - `' . $assocKeyLookup->ext_object_id . '`');
-                        }
-
-                        // as a final check, make sure we have an $assocKeyLookup->ext_object_id set
-                        if (empty($assocKeyLookup->ext_object_id ?? null)) {
-                            $crmObject->logger->errorMid('No associated object key lookup found for `' . $associatedObject . '`. We will not be able to associate the objects.');
-                            continue;
-                        }
-
-                        // associate the current object with the associated object
-                        $crmObject->associate($associatedObject, $assocKeyLookup->ext_object_id, $associationSpecs);
-                    }
-                } else {
-                    $crmObject->logger->infoLow('No associations to process.');
-                }
-
-                // -- cleanup, onto next provider
-                $crmObject->disconnect();
-                unset($crmObject);
             }
-
-            // done with this environment, next...
         }
 
         // done
         $this->logger->infoMid('----- CRM Sync process completed -----');
-    }
 
-    // --------------------------------------------------------------
-    // -- checks ----------------------------------------------------
-    // --------------------------------------------------------------
-
-    /**
-     * Check if we can process the environment
-     *
-     * @param string|null $currentEnvironment
-     * @param null|array|string $requestedEnvironment
-     * @return bool
-     * @throws Exception
-     */
-    private function processEnvironment(?string $currentEnvironment = null, array|string|null $requestedEnvironment = null): bool
-    {
-        // make sure we have a current environment
-        if (empty($currentEnvironment)) {
-            $this->logger->errorMid('No current environment provided.');
-            throw new Exception('No current environment provided.');
+        if ($failure !== null && ($this->throwOnFailure ?? (bool) config('sync_modeltocrm.throw_exceptions', false))) {
+            throw $failure;
         }
-
-        // check if we can process this environment
-        if (
-            !empty($requestedEnvironment) &&
-            (
-                (is_array($requestedEnvironment) && !in_array($currentEnvironment, $requestedEnvironment)) ||
-                $requestedEnvironment !== $currentEnvironment
-            )
-        ) {
-            // nah, we can't process this environment
-            return false;
-        }
-
-        // return true if we can process this environment
-        return true;
     }
 
     /**
-     * Check if we can process the provider
+     * Sync the model to one environment of one provider
      *
-     * @param string|null $currentProvider
-     * @param null|array|string $requestedProvider
-     * @return bool
-     * @throws Exception
+     * @param string $environment
+     * @param string $provider
+     * @param array $mapping
+     * @param bool $associate
+     * @return void
+     * @throws SyncModelToCrmException
      */
-    private function processProvider(string $currentProvider, array|string|null $requestedProvider = null): bool
+    private function syncToProvider(string $environment, string $provider, array $mapping, bool $associate): void
     {
-        // make sure we have a current provider
-        if (empty($currentProvider)) {
-            $this->logger->errorMid('No current provider provided.');
-            throw new Exception('No current provider provided.');
+        $objectType = $this->resolveObjectType($this->model, $provider);
+        $crmObject = $this->connectProvider(
+            $provider,
+            $environment,
+            $this->logger->getLogIdentifier() . '[' . $environment . '][' . $provider . ']'
+        );
+
+        try {
+            $crmObject->setup($this->model, $mapping);
+
+            $process = function (?SmtcExternalKeyLookup $keyLookup) use ($crmObject, $provider, $environment, $objectType): ?string {
+                // load the crm record, if it exists
+                $crmObject->load(
+                    $keyLookup?->ext_object_id,
+                    $this->filterValues($this->model, $this->uniqueFilters[$provider] ?? [])
+                );
+
+                // process it and remember which crm record belongs to the model
+                $action = $this->applyAction($crmObject);
+                if ($action === self::EXEC_ACTION_DELETE && $crmObject->getCrmObjectItem() === null) {
+                    // the crm record is gone, so the mapping is of no use any more
+                    $keyLookup?->delete();
+                } else {
+                    $this->rememberCrmObject($this->model, $crmObject, $provider, $environment, $objectType, $keyLookup);
+                }
+                return $action;
+            };
+
+            // the associations stay outside the lock, so two syncs can never wait for each other
+            $keyLookup = $this->findKeyLookup($this->model, $provider, $environment, $objectType);
+            $action = !empty($keyLookup?->ext_object_id)
+                ? $process($keyLookup)
+                : $this->whileLocked($this->model, $provider, $environment, fn () => $process(
+                    $this->findKeyLookup($this->model, $provider, $environment, $objectType)
+                ));
+            $crmObject->logger->infoLow('CRM record processed. Action: `' . ($action ?? 'none') . '`.');
+
+            // process the associations, unless there is nothing (left) to associate
+            if ($associate && $action !== self::EXEC_ACTION_DELETE && $crmObject->getCrmObjectItem() !== null) {
+                $this->syncAssociations($crmObject, $provider, $environment);
+            }
+
+            event(new ModelSyncedToCrm(
+                $this->model,
+                $provider,
+                $environment,
+                $action,
+                $this->crmObjectId($crmObject)
+            ));
+        } finally {
+            $crmObject->disconnect();
+        }
+    }
+
+    /**
+     * Do what was requested, as far as it applies to the state of the model and the crm record
+     *
+     * @param CrmControllerInterface $crmObject
+     * @return string|null The action that was processed
+     */
+    private function applyAction(CrmControllerInterface $crmObject): ?string
+    {
+        $found = $crmObject->getCrmObjectItem() !== null;
+        $hardDeleted = !$this->model->exists;
+        $softDeleted = method_exists($this->model, 'trashed') && $this->model->trashed();
+
+        if (!$found) {
+            if ($this->shouldCreate()) {
+                $crmObject->create();
+                return self::EXEC_ACTION_CREATE;
+            }
+            $crmObject->logger->infoMid('CRM record not found, nothing to process.');
+            return null;
         }
 
-        // check if we can process this provider
-        if (
-            !empty($requestedProvider) &&
-            (
-                (is_array($requestedProvider) && !in_array($currentProvider, $requestedProvider)) ||
-                $requestedProvider !== $currentProvider
-            )
-        ) {
-            // nah, we can't process this provider
-            return false;
+        if ($this->shouldUpdate()) {
+            $crmObject->update();
+            return self::EXEC_ACTION_UPDATE;
         }
 
-        // return true if we can process this provider
-        return true;
+        if ($this->shouldDelete() && ($hardDeleted || $softDeleted)) {
+            $crmObject->delete(!$hardDeleted);
+            return self::EXEC_ACTION_DELETE;
+        }
+
+        if ($this->shouldRestore() && !$hardDeleted && !$softDeleted) {
+            $crmObject instanceof SupportsRestore ? $crmObject->restore() : $crmObject->update();
+            return self::EXEC_ACTION_RESTORE;
+        }
+
+        $crmObject->logger->infoMid('The requested actions do not apply to this record.');
+        return null;
+    }
+
+    /**
+     * Sync the associations defined in the model's `$syncModelCrmAssociateRules`
+     *
+     * @param CrmControllerInterface $crmObject The loaded crm record to associate from
+     * @param string $provider
+     * @param string $environment
+     * @return void
+     * @throws SyncModelToCrmException
+     */
+    private function syncAssociations(CrmControllerInterface $crmObject, string $provider, string $environment): void
+    {
+        $failure = null;
+        $incomplete = [];
+        $targets = [];
+
+        // (1) find, or create, the crm record of every associated model
+        foreach ($this->associateRules as $associateRule) {
+            $method = $associateRule['assocMethod'] ?? null;
+            $specs = $associateRule['provider'][$provider] ?? [];
+            if (empty($method) || empty($specs)) {
+                $this->logger->errorMid('Association skipped: `assocMethod` or the `' . $provider . '` specs are missing.');
+                continue;
+            }
+
+            $associatedModel = $this->model->{$method} ?? null;
+            if (!$associatedModel instanceof Model) {
+                $this->logger->infoMid('Association skipped: `' . $method . '` did not return a single model.');
+                continue;
+            }
+
+            $objectType = $this->resolveObjectType($associatedModel, $provider);
+            try {
+                $crmObjectId = $this->resolveAssociatedCrmId($associatedModel, $objectType, $provider, $environment);
+            } catch (CrmApiException $e) {
+                $crmObject->logger->errorHigh('Association `' . $method . '` failed: ' . $e->getMessage());
+                $failure = $this->mostRetryable($failure, $e);
+                $incomplete[$objectType] = true;
+                continue;
+            }
+            if ($crmObjectId === null) {
+                $incomplete[$objectType] = true;
+                continue;
+            }
+
+            // `true` = associate with the provider's defaults
+            $targets[] = [$objectType, $crmObjectId, is_array($specs) ? $specs : []];
+        }
+
+        // (2) associate them. Rules can share an object type (e.g. an employer and a reseller company), so
+        // tell the provider which ones belong together. `null` = not all of them are known, remove nothing.
+        foreach ($targets as [$objectType, $crmObjectId, $specs]) {
+            $keep = isset($incomplete[$objectType])
+                ? null
+                : array_column(array_filter($targets, fn (array $target) => $target[0] === $objectType), 1);
+            try {
+                $crmObject->associate($objectType, $crmObjectId, $specs, $keep);
+            } catch (CrmApiException $e) {
+                $crmObject->logger->errorHigh('Association with `' . $objectType . '` failed: ' . $e->getMessage());
+                $failure = $this->mostRetryable($failure, $e);
+            }
+        }
+
+        if ($failure !== null) {
+            throw $failure;
+        }
+    }
+
+    /**
+     * Get the crm record id of an associated model. Creates the record if it isn't in the CRM yet.
+     *
+     * @param Model $model
+     * @param string $objectType
+     * @param string $provider
+     * @param string $environment
+     * @return string|null
+     * @throws SyncModelToCrmException
+     */
+    private function resolveAssociatedCrmId(Model $model, string $objectType, string $provider, string $environment): ?string
+    {
+        // already mapped, nothing to do
+        $keyLookup = $this->findKeyLookup($model, $provider, $environment, $objectType);
+        if (!empty($keyLookup?->ext_object_id)) {
+            return (string) $keyLookup->ext_object_id;
+        }
+
+        $mapping = $model->syncModelCrmPropertyMapping[$provider] ?? [];
+        if (empty($mapping)) {
+            $this->logger->errorMid('Association skipped: `' . get_class($model) . '` has no `' . $provider . '` property mapping.');
+            return null;
+        }
+
+        $crmObject = $this->connectProvider(
+            $provider,
+            $environment,
+            $this->logger->getLogIdentifier() . '[' . $environment . '][' . $provider . '][assoc: ' . $objectType . ']'
+        );
+
+        try {
+            $crmObject->setup($model, $mapping);
+
+            return $this->whileLocked($model, $provider, $environment, function () use ($model, $crmObject, $provider, $environment, $objectType) {
+                // another sync could have created it while we waited for the lock
+                $keyLookup = $this->findKeyLookup($model, $provider, $environment, $objectType);
+                if (!empty($keyLookup?->ext_object_id)) {
+                    return (string) $keyLookup->ext_object_id;
+                }
+
+                $crmObject->load(null, $this->filterValues($model, $model->syncModelCrmUniqueSearch[$provider] ?? []));
+                $crmObject->getCrmObjectItem() === null ? $crmObject->create() : $crmObject->update();
+                $this->rememberCrmObject($model, $crmObject, $provider, $environment, $objectType, $keyLookup);
+
+                return $this->crmObjectId($crmObject);
+            });
+        } finally {
+            $crmObject->disconnect();
+        }
+    }
+
+    // --------------------------------------------------------------
+    // -- helpers ---------------------------------------------------
+    // --------------------------------------------------------------
+
+    /**
+     * Find or create the crm record of an unmapped model, while no other sync can do the same.
+     * Otherwise two syncs could both find nothing, and both create it.
+     *
+     * @param Model $model
+     * @param string $provider
+     * @param string $environment
+     * @param Closure $callback
+     * @return mixed The result of the callback
+     * @throws SyncModelToCrmException
+     */
+    private function whileLocked(Model $model, string $provider, string $environment, Closure $callback): mixed
+    {
+        // Other syncs can't see our mapping before the transaction is committed, so a lock wouldn't help.
+        // A failed query of a database lock could even break the transaction.
+        $inTransaction = app()->bound('db.transactions') && app('db.transactions')->callbackApplicableTransactions()->isNotEmpty();
+        if ($inTransaction || !Cache::getStore() instanceof LockProvider) {
+            return $callback();
+        }
+
+        $lock = null;
+        try {
+            $lock = Cache::lock('sync-modeltocrm:' . implode(':', [$provider, $environment, $model->getTable(), $model->getKey()]), self::LOCK_SECONDS);
+            $lock->block(self::LOCK_WAIT_SECONDS);
+        } catch (LockTimeoutException) {
+            throw new CrmApiException('Another sync is still creating the ' . $provider . ' record of `' . $model->getTable() . '` id `' . $model->getKey() . '`.', retryable: true);
+        } catch (Throwable $e) {
+            // a cache problem shouldn't stop the sync
+            $this->logger->errorHigh('Syncing without a lock, because the cache failed: ' . get_class($e));
+            $lock = null;
+        }
+
+        try {
+            return $callback();
+        } finally {
+            try {
+                $lock?->release();
+            } catch (Throwable $e) {
+                $this->logger->errorHigh('The sync lock was not released, because the cache failed: ' . get_class($e));
+            }
+        }
+    }
+
+    /**
+     * Pick the failure to throw. The queue only retries when that one is temporary, so it goes first.
+     *
+     * @param CrmApiException|null $current
+     * @param CrmApiException $new
+     * @return CrmApiException
+     */
+    private function mostRetryable(?CrmApiException $current, CrmApiException $new): CrmApiException
+    {
+        return $current === null || (!$current->isRetryable() && $new->isRetryable()) ? $new : $current;
+    }
+
+    /**
+     * Create and connect the controller of a provider
+     *
+     * @param string $provider
+     * @param string $environment
+     * @param string $logIdentifier
+     * @return CrmControllerInterface
+     * @throws SyncModelToCrmException
+     */
+    private function connectProvider(string $provider, string $environment, string $logIdentifier): CrmControllerInterface
+    {
+        $controller = config('sync_modeltocrm.api.providers.' . $provider . '.controller');
+        if (empty($controller)) {
+            throw new ConfigurationException('No provider controller found for `' . $provider . '`.');
+        }
+
+        $crmObject = app($controller);
+        if (!$crmObject instanceof CrmControllerInterface) {
+            throw new ConfigurationException('The provider controller `' . $controller . '` must implement ' . CrmControllerInterface::class . '.');
+        }
+
+        return $crmObject->connect($environment, $logIdentifier);
+    }
+
+    /**
+     * Get the crm object type of a model (contact, company, deal etc.)
+     *
+     * @param Model $model
+     * @param string $provider
+     * @return string
+     * @throws ConfigurationException
+     */
+    private function resolveObjectType(Model $model, string $provider): string
+    {
+        return CrmObjectType::resolve($model, $provider) ?? throw new ConfigurationException(
+            'No `' . $provider . '` object type found for `' . get_class($model) . '`. Set `$syncModelCrmRelatedObject` on the model, or add its table to `object_table_mapping`.'
+        );
+    }
+
+    /**
+     * Replace the local property names of the unique filters with their values. The provider doesn't know
+     * the casts of the model, so a date without a time is converted here.
+     *
+     * @param Model $model
+     * @param array $filters
+     * @return array
+     */
+    private function filterValues(Model $model, array $filters): array
+    {
+        $values = [];
+        foreach ($filters as $localProperty => $crmProperty) {
+            $value = $model->{$localProperty} ?? null;
+            $values[$crmProperty] = $value instanceof DateTimeInterface && DateAttribute::isDateOnly($model, (string) $localProperty)
+                ? $value->format('Y-m-d')
+                : $value;
+        }
+        return $values;
+    }
+
+    /**
+     * Find the mapping between a model and its crm record
+     *
+     * @param Model $model
+     * @param string $provider
+     * @param string $environment
+     * @param string $objectType
+     * @return SmtcExternalKeyLookup|null
+     */
+    private function findKeyLookup(Model $model, string $provider, string $environment, string $objectType): ?SmtcExternalKeyLookup
+    {
+        return SmtcExternalKeyLookup::where('object_id', $model->getKey())
+            ->where('object_type', $model->getTable())
+            ->where('ext_provider', $provider)
+            ->where('ext_environment', $environment)
+            ->where('ext_object_type', $objectType)
+            ->first();
+    }
+
+    /**
+     * Save the mapping between a model and its crm record, if it's new or has changed
+     *
+     * @param Model $model
+     * @param CrmControllerInterface $crmObject
+     * @param string $provider
+     * @param string $environment
+     * @param string $objectType
+     * @param SmtcExternalKeyLookup|null $keyLookup The current mapping
+     * @return void
+     */
+    private function rememberCrmObject(
+        Model $model,
+        CrmControllerInterface $crmObject,
+        string $provider,
+        string $environment,
+        string $objectType,
+        ?SmtcExternalKeyLookup $keyLookup
+    ): void {
+        $crmObjectId = $this->crmObjectId($crmObject);
+        if ($crmObjectId === null || (string) $keyLookup?->ext_object_id === $crmObjectId) {
+            return;
+        }
+
+        SmtcExternalKeyLookup::updateKeyLookup(
+            (string) $model->getKey(),
+            $model->getTable(),
+            $provider,
+            $environment,
+            $objectType,
+            $crmObjectId
+        );
+        $crmObject->logger->infoLow('CRM Object Key Lookup saved. `' . $model->getKey() . '` to `' . $crmObjectId . '`');
+    }
+
+    /**
+     * Get the id of the loaded crm record
+     *
+     * @param CrmControllerInterface $crmObject
+     * @return string|null
+     */
+    private function crmObjectId(CrmControllerInterface $crmObject): ?string
+    {
+        $crmRecord = $crmObject->getCrmObjectItem();
+        return empty($crmRecord['id']) ? null : (string) $crmRecord['id'];
+    }
+
+    /**
+     * Check if an environment or provider should be processed
+     *
+     * @param string $current
+     * @param array|string|null $requested Empty for all
+     * @return bool
+     */
+    private function isRequested(string $current, array|string|null $requested = null): bool
+    {
+        return empty($requested) || in_array($current, (array) $requested, true);
     }
 }

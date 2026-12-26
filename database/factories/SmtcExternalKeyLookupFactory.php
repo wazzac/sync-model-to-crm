@@ -13,11 +13,11 @@ class SmtcExternalKeyLookupFactory extends Factory
     public function definition()
     {
         return [
-            'object_id'         => $this->faker->uuid,
+            'object_id'         => $this->faker->unique()->numberBetween(1, 9999999),
             'object_type'       => 'user',
             'ext_provider'      => 'hubspot',
             'ext_environment'   => 'sandbox',
-            'ext_object_id'     => $this->faker->numberBetween(1000000, 9999999),
+            'ext_object_id'     => (string) $this->faker->numberBetween(1000000, 9999999),
             'ext_object_type'   => 'contact',
             'created_at'        => Carbon::now(),
             'updated_at'        => Carbon::now(),
