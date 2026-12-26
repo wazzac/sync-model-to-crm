@@ -6,10 +6,15 @@ use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Wazza\SyncModelToCrm\Http\Controllers\Logger\LogController;
+
+use JsonException;
 
 /**
  * Everything that isn't specific to one CRM: holding the loaded records, and an http client with
@@ -212,7 +217,8 @@ trait InteractsWithCrm
         if ($response->getStatusCode() === 429) {
             return true;
         }
-        $repeatable = $request->getMethod() !== 'POST' || str_ends_with($request->getUri()->getPath(), '/search');
+        // some searches are a POST as well (`/coql` is Zoho's query language)
+        $repeatable = $request->getMethod() !== 'POST' || preg_match('#/(search|coql)$#', $request->getUri()->getPath());
         return $repeatable && in_array($response->getStatusCode(), [500, 502, 503, 504], true);
     }
 
@@ -244,6 +250,30 @@ trait InteractsWithCrm
             return null;
         }
         return $parts['scheme'] . '://' . $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '');
+    }
+
+    /**
+     * Get an access token from the cache, or log in to get a new one. It's stored encrypted.
+     *
+     * @param string $key
+     * @param bool $refresh Ignore the cached token
+     * @param callable(): array{token: string, host: string} $login
+     * @param int $seconds How long to keep it
+     * @return array{token: string, host: string} The token, with the host to use it on
+     */
+    protected function cachedToken(string $key, bool $refresh, callable $login, int $seconds = 3600): array
+    {
+        if (!$refresh && is_string($cached = Cache::get($key))) {
+            try {
+                return json_decode(Crypt::decryptString($cached), true, 512, JSON_THROW_ON_ERROR);
+            } catch (DecryptException | JsonException) {
+                // the app key has changed, so get a new token
+            }
+        }
+
+        $token = $login();
+        Cache::put($key, Crypt::encryptString(json_encode($token)), $seconds);
+        return $token;
     }
 
     /**

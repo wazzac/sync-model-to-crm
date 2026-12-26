@@ -11,6 +11,7 @@ use Wazza\SyncModelToCrm\Providers\SyncModelToCrmServiceProvider;
 use Wazza\SyncModelToCrm\Tests\Fixtures\FakeHubSpotController;
 use Wazza\SyncModelToCrm\Tests\Fixtures\FakePipedriveController;
 use Wazza\SyncModelToCrm\Tests\Fixtures\FakeSalesforceController;
+use Wazza\SyncModelToCrm\Tests\Fixtures\FakeZohoController;
 
 abstract class TestCase extends OrchestraTestCase
 {
@@ -69,6 +70,10 @@ abstract class TestCase extends OrchestraTestCase
         $app['config']->set('sync_modeltocrm.api.providers.salesforce.controller', FakeSalesforceController::class);
         $app['config']->set('sync_modeltocrm.api.providers.salesforce.sandbox', [
             'baseuri' => 'https://acme.my.salesforce.com', 'client_id' => 'client', 'client_secret' => 'sf-secret',
+        ]);
+        $app['config']->set('sync_modeltocrm.api.providers.zohocrm.controller', FakeZohoController::class);
+        $app['config']->set('sync_modeltocrm.api.providers.zohocrm.sandbox', [
+            'baseuri' => 'https://accounts.zoho.eu', 'client_id' => 'client', 'client_secret' => 'zoho-secret', 'refresh_token' => 'zoho-refresh',
         ]);
         $app['config']->set('cache.default', 'array');
         $app['config']->set('app.key', 'base64:' . base64_encode(str_repeat('k', 32)));

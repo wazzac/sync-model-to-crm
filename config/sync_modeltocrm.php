@@ -3,6 +3,7 @@
 use Wazza\SyncModelToCrm\Http\Controllers\CrmProviders\HubSpotController;
 use Wazza\SyncModelToCrm\Http\Controllers\CrmProviders\PipedriveController;
 use Wazza\SyncModelToCrm\Http\Controllers\CrmProviders\SalesforceController;
+use Wazza\SyncModelToCrm\Http\Controllers\CrmProviders\ZohoController;
 
 return [
     // Main switch. When off, nothing is sent to any CRM.
@@ -155,8 +156,40 @@ return [
                     'access_token'  => env('SYNC_MODEL_TO_CRM_PROVIDER_SALESFORCE_SANDBOX_TOKEN'),
                 ],
             ],
+            'zohocrm' => [
+                'controller' => ZohoController::class,
+                'api_version' => env('SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_API_VERSION', 'v8'),
+
+                // false: a local `null` is left out, so the value in Zoho stays.
+                // true:  a local `null` clears the value in Zoho.
+                'clear_null_values' => env('SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_CLEAR_NULL_VALUES', false),
+
+                // CRM object type => local table name (singular or plural)
+                'object_table_mapping' => [
+                    'contact' => 'user',
+                    'account' => 'entity',
+                    'lead'    => 'lead',
+                    'deal'    => 'order',
+                    'case'    => 'ticket',
+                    'product' => 'product',
+                ],
+
+                // `baseuri` is the Zoho Accounts url of your data center, e.g. https://accounts.zoho.eu
+                // The refresh token decides which organization is used, so a sandbox needs its own.
+                'production' => [
+                    'baseuri'       => env('SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_PRODUCTION_URI', 'https://accounts.zoho.com'),
+                    'client_id'     => env('SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_PRODUCTION_CLIENT_ID'),
+                    'client_secret' => env('SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_PRODUCTION_CLIENT_SECRET'),
+                    'refresh_token' => env('SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_PRODUCTION_REFRESH_TOKEN'),
+                ],
+                'sandbox' => [
+                    'baseuri'       => env('SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_SANDBOX_URI', 'https://accounts.zoho.com'),
+                    'client_id'     => env('SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_SANDBOX_CLIENT_ID'),
+                    'client_secret' => env('SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_SANDBOX_CLIENT_SECRET'),
+                    'refresh_token' => env('SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_SANDBOX_REFRESH_TOKEN'),
+                ],
+            ],
             // more providers to follow...
-            'zohocrm' => null,
         ]
     ],
 

@@ -13,11 +13,9 @@ use Wazza\SyncModelToCrm\Http\Controllers\Logger\LogController;
 
 use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Exception\GuzzleException;
-use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Contracts\Support\Arrayable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Crypt;
 
 use BackedEnum;
 use DateTimeImmutable;
@@ -770,32 +768,22 @@ class SalesforceController implements CrmControllerInterface, SupportsRestore
             return ['token' => $this->envConf['access_token'], 'host' => $this->loginHost];
         }
 
-        $key = $this->cacheKey('token');
-        if (!$refresh && is_string($cached = Cache::get($key))) {
-            try {
-                return json_decode(Crypt::decryptString($cached), true, 512, JSON_THROW_ON_ERROR);
-            } catch (DecryptException | \JsonException) {
-                // the app key has changed, so get a new token
-            }
-        }
-
-        [$status, $body] = $this->send('log in', 'POST', $this->loginHost . '/services/oauth2/token', [
-            'form_params' => [
-                'grant_type' => 'client_credentials',
-                'client_id' => $this->envConf['client_id'],
-                'client_secret' => $this->envConf['client_secret'],
-            ],
-        ]);
-        $json = json_decode($body, true);
-        if ($status !== 200 || empty($json['access_token'])) {
-            throw $this->apiException('log in', $status, $body);
-        }
-
-        $token = ['token' => $json['access_token'], 'host' => $this->host($json['instance_url'] ?? null) ?? $this->loginHost];
         // a token stays valid for as long as the session settings in Salesforce allow. If that's
-        // shorter than this, the first rejected request gets a new one
-        Cache::put($key, Crypt::encryptString(json_encode($token)), 3600);
-        return $token;
+        // shorter than the cache, the first rejected request gets a new one
+        return $this->cachedToken($this->cacheKey('token'), $refresh, function () {
+            [$status, $body] = $this->send('log in', 'POST', $this->loginHost . '/services/oauth2/token', [
+                'form_params' => [
+                    'grant_type' => 'client_credentials',
+                    'client_id' => $this->envConf['client_id'],
+                    'client_secret' => $this->envConf['client_secret'],
+                ],
+            ]);
+            $json = json_decode($body, true);
+            if ($status !== 200 || empty($json['access_token'])) {
+                throw $this->apiException('log in', $status, $body);
+            }
+            return ['token' => $json['access_token'], 'host' => $this->host($json['instance_url'] ?? null) ?? $this->loginHost];
+        });
     }
 
     /**

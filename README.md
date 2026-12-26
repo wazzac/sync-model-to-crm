@@ -29,8 +29,9 @@ Keep your Laravel Eloquent models in sync with your CRM. Describe on the model w
 | **HubSpot** | Contacts, companies, deals, tickets, products, line items and custom objects |
 | **Pipedrive** | Persons, organizations, deals and products |
 | **Salesforce** | Contacts, accounts, leads, opportunities, cases, products and custom objects |
+| **Zoho CRM** | Contacts, accounts, leads, deals, cases, products, vendors and custom modules |
 
-A model can sync to all of them at the same time. Zoho CRM is planned. You can also [add your own provider](#adding-a-crm-provider).
+A model can sync to all of them at the same time. You can also [add your own provider](#adding-a-crm-provider).
 
 ## 📋 Requirements
 
@@ -39,6 +40,7 @@ A model can sync to all of them at the same time. Zoho CRM is planned. You can a
 - **HubSpot**: an access token of a private app, with read and write scopes for the objects you sync
 - **Pipedrive**: a personal API token
 - **Salesforce**: an edition with API access, and an external client app with the client credentials flow
+- **Zoho CRM**: a self client with a refresh token
 
 ## 🚀 Installation
 
@@ -62,6 +64,12 @@ SYNC_MODEL_TO_CRM_PROVIDER_PIPEDRIVE_PRODUCTION_TOKEN=xxx
 SYNC_MODEL_TO_CRM_PROVIDER_SALESFORCE_PRODUCTION_URI=https://yourcompany.my.salesforce.com
 SYNC_MODEL_TO_CRM_PROVIDER_SALESFORCE_PRODUCTION_CLIENT_ID=xxx
 SYNC_MODEL_TO_CRM_PROVIDER_SALESFORCE_PRODUCTION_CLIENT_SECRET=xxx
+
+# and/or Zoho CRM
+SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_PRODUCTION_URI=https://accounts.zoho.com
+SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_PRODUCTION_CLIENT_ID=xxx
+SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_PRODUCTION_CLIENT_SECRET=xxx
+SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_PRODUCTION_REFRESH_TOKEN=xxx
 ```
 
 ### 3. Set the primary key format (UUID or ULID models only)
@@ -159,7 +167,7 @@ class User extends Model
 }
 ```
 
-That's it: saving, deleting or restoring a `User` now updates HubSpot. The related `Entity` needs its own mapping too. For the other CRMs, see [Using Pipedrive](#using-pipedrive) and [Using Salesforce](#using-salesforce).
+That's it: saving, deleting or restoring a `User` now updates HubSpot. The related `Entity` needs its own mapping too. For the other CRMs, see [Using Pipedrive](#using-pipedrive), [Using Salesforce](#using-salesforce) and [Using Zoho CRM](#using-zoho-crm).
 
 ### Model properties
 
@@ -169,7 +177,7 @@ All properties must be `public`.
 | --- | --- | --- |
 | `$syncModelCrmPropertyMapping` | Yes | Local attributes and their CRM properties, per provider. Without it, the model isn't synced. |
 | `$syncModelCrmUniqueSearch` | Recommended | Finds an existing CRM record when the model isn't mapped yet. All properties must match. Without it, or if a value is empty, a new record is created. |
-| `$syncModelCrmRelatedObject` | Recommended | `contact`, `company`, `deal`, `ticket`, `product`, `line_item`, or a HubSpot custom object such as `2-3465404`. For Pipedrive: `person`, `organization`, `deal` or `product`. For Salesforce: `contact`, `account`, `lead`, `opportunity`, `case`, `product`, or a custom object such as `Car__c`. Can be an array with a type per provider. Defaults to the `object_table_mapping` config. |
+| `$syncModelCrmRelatedObject` | Recommended | `contact`, `company`, `deal`, `ticket`, `product`, `line_item`, or a HubSpot custom object such as `2-3465404`. For Pipedrive: `person`, `organization`, `deal` or `product`. For Salesforce: `contact`, `account`, `lead`, `opportunity`, `case`, `product`, or a custom object such as `Car__c`. For Zoho CRM: `contact`, `account`, `lead`, `deal`, `case`, `product`, `vendor`, or the API name of a custom module such as `Cars`. Can be an array with a type per provider. Defaults to the `object_table_mapping` config. |
 | `$syncModelCrmEnvironment` | No | One or more environments, e.g. `['sandbox', 'production']`. Defaults to the config. |
 | `$syncModelCrmActiveRules` | No | Extra CRM properties to set when a record is created or restored. |
 | `$syncModelCrmDeleteRules` | No | What to do on soft and hard deletes. A missing or `false` rule does nothing. |
@@ -326,9 +334,57 @@ To connect, create an [external client app](https://help.salesforce.com/s/articl
 - **`null` values are skipped**, so the value in Salesforce stays. Set `SYNC_MODEL_TO_CRM_PROVIDER_SALESFORCE_CLEAR_NULL_VALUES=true` to clear it instead.
 - **New fields** are picked up automatically. After changing the type of an existing field, run `php artisan cache:clear`, as types are cached for a day.
 
+### Using Zoho CRM
+
+Zoho CRM uses the `zohocrm` key:
+
+```php
+public $syncModelCrmRelatedObject = ['zohocrm' => 'contact'];
+
+public $syncModelCrmPropertyMapping = [
+    'zohocrm' => [
+        'last_name' => 'Last_Name',
+        'email' => 'Email',
+        'loyalty_number' => 'Loyalty_Number', // a custom field
+    ],
+];
+
+public $syncModelCrmUniqueSearch = [
+    'zohocrm' => ['email' => 'Email'],
+];
+
+public $syncModelCrmAssociateRules = [
+    ['assocMethod' => 'entity', 'provider' => ['zohocrm' => true]],
+];
+```
+
+To connect:
+
+1. Create a **Self Client** in the [Zoho API console](https://api-console.zoho.com), and copy its client id and secret.
+2. Generate a code with the scope `ZohoCRM.modules.ALL,ZohoCRM.settings.fields.READ,ZohoCRM.coql.READ`, and choose the organization to sync with.
+3. Exchange the code for a refresh token before it expires, which can be within minutes:
+
+```bash
+curl https://accounts.zoho.com/oauth/v2/token \
+  -d grant_type=authorization_code -d client_id=xxx -d client_secret=xxx -d code=xxx
+```
+
+The refresh token doesn't expire. The package uses it to request access tokens, and keeps those encrypted in your cache.
+
+- **The url is the Zoho Accounts url of your data center**: `https://accounts.zoho.com`, `.eu`, `.in`, `.com.au`, `.jp`, `.com.cn` or `.sa`, or `https://accounts.zohocloud.ca` for Canada. Use the same one in the command above.
+- **A sandbox needs its own refresh token.** The token decides which organization is used, so check it before your first sync.
+- **Share the cache between your servers.** Zoho allows 10 new access tokens in 10 minutes, so don't use the `array` cache driver.
+- **Properties** are the API names of the fields, with the exact same capitals (Setup > Developer Hub > APIs & SDKs > API Names). The package looks up their types, and converts your values to match.
+- **Map the required fields**, or creating fails: `Last_Name` for contacts and leads, `Account_Name` for accounts, `Deal_Name` and `Stage` for deals, `Product_Name` for products, and `Subject`, `Status` and `Case_Origin` for cases. Your organization can require more.
+- **Unique search** is an exact match that ignores capitals. Encrypted text fields and multi-select picklists can't be searched. The oldest match is used.
+- **Associations** are lookup fields in Zoho. With `true`, the package finds the field that refers to the other module, such as `Account_Name` for a contact. If there's more than one, use `[['field' => 'Reseller']]`.
+- **Unique fields** in Zoho can block a create. That's reported as a failed sync, and nothing is overwritten.
+- **`null` values are skipped**, so the value in Zoho stays. Set `SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_CLEAR_NULL_VALUES=true` to clear it instead.
+- **New fields** are picked up automatically. After changing the type of an existing field, run `php artisan cache:clear`, as types are cached for a day.
+
 ### Value conversion
 
-For HubSpot. Pipedrive keeps numbers and booleans as they are, and has no milliseconds in its dates. For Salesforce, the type of the field decides the format.
+For HubSpot. Pipedrive keeps numbers and booleans as they are, and has no milliseconds in its dates. For Salesforce and Zoho CRM, the type of the field decides the format.
 
 | Local value | Sent to HubSpot |
 | --- | --- |
@@ -401,10 +457,10 @@ Every setting has an environment variable. See [.env.example](.env.example) for 
 4. Add it to `api.providers` in the config, and use its name in your models:
 
 ```php
-'zohocrm' => [
-    'controller' => App\Crm\ZohoController::class,
+'mycrm' => [
+    'controller' => App\Crm\MyCrmController::class,
     'object_table_mapping' => ['Contact' => 'user'],
-    'production' => ['access_token' => env('ZOHO_TOKEN')],
+    'production' => ['access_token' => env('MYCRM_TOKEN')],
 ],
 ```
 
@@ -416,7 +472,7 @@ There are no database changes, and your models keep working. Please check these 
 - **The default log level is now 1** instead of 3. Set `SYNC_MODEL_TO_CRM_LOG_LEVEL=3` to see everything again.
 - **`CrmSyncController` is no longer a singleton.** Chain the calls on one instance, rather than calling `app(CrmSyncController::class)` for each step.
 - **A `baseuri` in your config is now used.** It was ignored before. Leave it at the default unless you use a proxy.
-- **Did you publish the config?** Then copy the new `pipedrive` or `salesforce` section from [the package's config](config/sync_modeltocrm.php) before using that CRM. Your `api` section replaces the default one completely.
+- **Did you publish the config?** Then copy the new `pipedrive`, `salesforce` or `zohocrm` section from [the package's config](config/sync_modeltocrm.php) before using that CRM. Your `api` section replaces the default one completely.
 - **The HubSpot client can now be v10 up to v15.** If your own code uses the client, pin the version you need with `composer require hubspot/api-client:^10.2`.
 
 See the [changelog](CHANGELOG.md) for everything else.
@@ -426,10 +482,11 @@ See the [changelog](CHANGELOG.md) for everything else.
 | Problem | Solution |
 | --- | --- |
 | Nothing happens | Set the log level to `3` and check the log. The mapping may be missing, or not `public` |
-| "No provider controller found for `pipedrive`", or `salesforce` | Your published config is from an older version. See [Upgrading](#-upgrading-from-v12) |
+| "No provider controller found for `pipedrive`", `salesforce` or `zohocrm` | Your published config is from an older version. See [Upgrading](#-upgrading-from-v12) |
 | Status 401 | The token of that environment is missing or wrong. Run `php artisan config:clear` after changing `.env` |
-| Status 403 | The HubSpot app is missing a scope for this object, or Pipedrive or Salesforce doesn't allow it for this user or account |
-| "has no field" | The Salesforce field name is wrong, or the user of the app has no access to the field |
+| Status 403 | The HubSpot app is missing a scope for this object, or the CRM doesn't allow it for this user or account |
+| "has no field" | The Salesforce or Zoho field name is wrong, or the user has no access to the field |
+| "OAUTH_SCOPE_MISMATCH" | The Zoho refresh token misses a scope. Generate a new one, see [Using Zoho CRM](#using-zoho-crm) |
 | Status 400 | A mapped property doesn't exist in the CRM, or has an invalid value. Log level `3` shows the CRM's explanation |
 | Duplicate records | Set `$syncModelCrmUniqueSearch`, and use the queue so that a model isn't synced twice at the same time |
 | Queued syncs don't run | Start a worker for the right queue: `php artisan queue:work --queue=crm` |
