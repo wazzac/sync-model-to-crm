@@ -4,7 +4,7 @@ Guidance for coding agents working in this repository. This is the single shared
 
 ## Project
 
-`wazza/sync-model-to-crm`: a Laravel 12 and 13 package (PHP ^8.2, namespace `Wazza\SyncModelToCrm`) that keeps Eloquent models in sync with CRM records. HubSpot is the only provider so far.
+`wazza/sync-model-to-crm`: a Laravel 12 and 13 package (PHP ^8.2, namespace `Wazza\SyncModelToCrm`) that keeps Eloquent models in sync with CRM records. It supports HubSpot and Pipedrive.
 
 This package writes to other people's live CRM data. A wrong match overwrites somebody's customer, and a missed match creates a duplicate. Treat changes to loading, matching, association removal and deleting with particular care.
 
@@ -31,7 +31,7 @@ composer audit                                 # also runs in CI
 
 1. **Entry points**: the traits `HasCrmSync` (manual), `ShouldSyncToCrmOnSave` and `ShouldSyncToCrmOnDelete` (automatic), the `SyncModelToCrm` facade, the `sync-modeltocrm:sync` command, and `Jobs/SyncModelToCrmJob`. The automatic traits go through `Helpers/CrmSyncDispatcher`, which picks the queue or an inline sync.
 2. **`Http/Controllers/CrmSyncController`** is the provider-independent service. Despite the namespace it isn't an HTTP controller, and the package has no routes. It loops over the model's environments and providers, decides on the action, and maintains the id mapping and associations.
-3. **`Http/Controllers/CrmProviders/HubSpotController`** implements `Http/Contracts/CrmControllerInterface` and is the only code that talks to HubSpot.
+3. **`Http/Controllers/CrmProviders/HubSpotController`** and **`PipedriveController`** implement `Http/Contracts/CrmControllerInterface`, and are the only code that talks to a CRM. They share `Concerns/InteractsWithCrm`: the loaded records, http client, timeouts and retries.
 4. **`Models/SmtcExternalKeyLookup`** maps a local model to its CRM record, per provider and environment.
 
 ### Which action runs
@@ -48,7 +48,7 @@ composer audit                                 # also runs in CI
 
 ### Finding the CRM record
 
-By the mapped id first. If HubSpot returns 404, or there is no mapping, by the unique search filters. A `409` on create that names an existing id updates that record instead, because new records take a moment to show up in HubSpot's search.
+By the mapped id first. If the CRM returns 404, or there is no mapping, by the unique search filters. In HubSpot, a `409` on create that names an existing id updates that record instead, because new records take a moment to show up in HubSpot's search.
 
 ### Errors
 
@@ -56,11 +56,21 @@ By the mapped id first. If HubSpot returns 404, or there is no mapping, by the u
 - `CrmApiException` is logged, announced with `ModelSyncToCrmFailed` and by default not thrown, so a CRM outage never stops a model from being saved. The queue job uses `throwOnFailure()`, so the queue can retry.
 - Both extend `SyncModelToCrmException`.
 
+### Pipedrive
+
+- Uses **API v2** with plain Guzzle. The v1 endpoints are out of support since August 2026, and the official PHP client only allows Guzzle 7. The OpenAPI spec is at `https://developers.pipedrive.com/docs/api/v1/openapi-v2.yaml`.
+- **Search results are only candidates.** The search takes one term, can't target one custom field and returns summaries, so `search()` loads the complete records and checks every filter itself.
+- **A deleted record exists for another 30 days** with `is_deleted`, and counts as not found.
+- **`emails` and `phones` are replaced as a whole**, so `replacePrimary()` must keep the other items.
+- **There is no association API.** `associate()` sets a field such as `org_id`.
+- **Types are strict**: numeric strings are rejected, so `propertyValue()` converts the known numeric fields.
+- **Redirects are off**, because Guzzle would forward the `x-api-token` header to another host.
+
 ## Rules
 
 - **Never treat an API error as "not found".** Only a real 404 or an empty search result may lead to a create. Anything else must throw, otherwise an outage creates duplicates.
-- **Never search with an empty filter value or without filters.** HubSpot could return an unrelated record, which would then be overwritten.
-- **Never log property values or tokens, or put them in exception messages.** Log property names. HubSpot's own error messages can repeat values, so they are only logged at level 3. A test checks this.
+- **Never search with an empty filter value or without filters.** The CRM could return an unrelated record, which would then be overwritten.
+- **Never log property values or tokens, or put them in exception messages.** Log property names. The CRM's own error messages can repeat values, so they are only logged at level 3. A test checks this.
 - **Don't make `CrmSyncController` a singleton.** It holds the state of one sync, which would leak into the next in queue workers and Octane.
 - **Call the HubSpot client with named arguments.** Client v14 swapped the first two parameters of `update()`, and both are strings.
 - **Don't add methods to `CrmControllerInterface`** in a minor release, because it breaks custom providers. Use an optional interface such as `SupportsRestore`.
@@ -81,7 +91,7 @@ By the mapped id first. If HubSpot returns 404, or there is no mapping, by the u
 ## Conventions
 
 - Include a test with code changes. Tests use Pest and in-memory SQLite through Testbench.
-- `tests/Fixtures/FakeHubSpotController.php` runs the real HubSpot client against queued responses. Queue them with the helpers in `tests/Pest.php` (`hubspot()`, `record()`, `found()`), and assert on `sent()` and `sentBody()`. A request without a queued response fails.
+- `tests/Fixtures/FakeHubSpotController.php` runs the real HubSpot client against queued responses, and `FakePipedriveController.php` shares its queue and history. Queue them with the helpers in `tests/Pest.php` (`hubspot()`, `record()`, `found()`), and assert on `sent()` and `sentBody()`. A request without a queued response fails.
 - Prefix PR titles with `Feat` or `Fix` (`CONTRIBUTING.md`).
 - CI runs on `main` and `develop/**`. Release work uses `develop/vX.Y.Z` branches, with commit messages prefixed by the branch name.
 - Record user-facing changes in `CHANGELOG.md` under the release version, and keep `README.md`, `.env.example` and the config comments accurate when behaviour changes.

@@ -27,14 +27,16 @@ Keep your Laravel Eloquent models in sync with your CRM. Describe on the model w
 | CRM | Objects |
 | --- | --- |
 | **HubSpot** | Contacts, companies, deals, tickets, products, line items and custom objects |
+| **Pipedrive** | Persons, organizations, deals and products |
 
-Pipedrive, Salesforce and Zoho CRM are planned. You can also [add your own provider](#adding-a-crm-provider).
+A model can sync to both at the same time. Salesforce and Zoho CRM are planned. You can also [add your own provider](#adding-a-crm-provider).
 
 ## 📋 Requirements
 
 - **PHP**: 8.2 or higher (8.3 or higher for Laravel 13)
 - **Laravel**: 12.x or 13.x
 - **HubSpot**: an access token of a private app, with read and write scopes for the objects you sync
+- **Pipedrive**: a personal API token
 
 ## 🚀 Installation
 
@@ -50,6 +52,9 @@ composer require wazza/sync-model-to-crm
 SYNC_MODEL_TO_CRM_ENVIRONMENT=production
 SYNC_MODEL_TO_CRM_PROVIDER_HUBSPOT_PRODUCTION_TOKEN=pat-xxx
 SYNC_MODEL_TO_CRM_PROVIDER_HUBSPOT_SANDBOX_TOKEN=pat-xxx
+
+# and/or Pipedrive
+SYNC_MODEL_TO_CRM_PROVIDER_PIPEDRIVE_PRODUCTION_TOKEN=xxx
 ```
 
 ### 3. Set the primary key format (UUID or ULID models only)
@@ -147,7 +152,7 @@ class User extends Model
 }
 ```
 
-That's it: saving, deleting or restoring a `User` now updates HubSpot. The related `Entity` needs its own mapping too.
+That's it: saving, deleting or restoring a `User` now updates HubSpot. The related `Entity` needs its own mapping too. For Pipedrive, see [Using Pipedrive](#using-pipedrive).
 
 ### Model properties
 
@@ -157,7 +162,7 @@ All properties must be `public`.
 | --- | --- | --- |
 | `$syncModelCrmPropertyMapping` | Yes | Local attributes and their CRM properties, per provider. Without it, the model isn't synced. |
 | `$syncModelCrmUniqueSearch` | Recommended | Finds an existing CRM record when the model isn't mapped yet. All properties must match. Without it, or if a value is empty, a new record is created. |
-| `$syncModelCrmRelatedObject` | Recommended | `contact`, `company`, `deal`, `ticket`, `product`, `line_item`, or a HubSpot custom object such as `2-3465404`. Defaults to the `object_table_mapping` config. |
+| `$syncModelCrmRelatedObject` | Recommended | `contact`, `company`, `deal`, `ticket`, `product`, `line_item`, or a HubSpot custom object such as `2-3465404`. For Pipedrive: `person`, `organization`, `deal` or `product`. Can be an array with a type per provider. Defaults to the `object_table_mapping` config. |
 | `$syncModelCrmEnvironment` | No | One or more environments, e.g. `['sandbox', 'production']`. Defaults to the config. |
 | `$syncModelCrmActiveRules` | No | Extra CRM properties to set when a record is created or restored. |
 | `$syncModelCrmDeleteRules` | No | What to do on soft and hard deletes. A missing or `false` rule does nothing. |
@@ -229,11 +234,58 @@ Also available: `--provider`, `--without-associations` and `--chunk`.
 
 - `assocMethod` is a relationship that returns **a single model**, such as `belongsTo`. To associate a collection, sync it from the other side.
 - A related model that isn't in the CRM yet is created first.
-- **Your application is leading.** Associations with other records of the same object type are removed from the CRM record. For example, if a contact is linked to a second company in HubSpot, a sync removes that link unless another rule covers it.
+- **Your application is leading.** In HubSpot, associations with other records of the same object type are removed from the CRM record. For example, if a contact is linked to a second company in HubSpot, a sync removes that link unless another rule covers it.
 - `ShouldSyncToCrmOnSave` skips associations, unless you set `SYNC_MODEL_TO_CRM_ON_SAVE_ASSOCIATIONS=true`.
 - `HubSpotController` has constants for the common [association types](https://developers.hubspot.com/docs/api-reference/crm-associations-v4/guide).
 
+### Using Pipedrive
+
+Pipedrive works the same way, under the `pipedrive` key. This model syncs to both CRMs:
+
+```php
+public $syncModelCrmRelatedObject = [
+    'hubspot' => 'contact',
+    'pipedrive' => 'person',
+];
+
+public $syncModelCrmPropertyMapping = [
+    'hubspot' => ['name' => 'firstname', 'email' => 'email'],
+    'pipedrive' => [
+        'name' => 'name',
+        'email' => 'email',
+        'phone' => 'phone',
+        'loyalty_number' => 'dcf558aac1ae4e8c4f849ba5e668430d8df9be12', // a custom field
+    ],
+];
+
+public $syncModelCrmUniqueSearch = [
+    'hubspot' => ['email' => 'email'],
+    'pipedrive' => ['email' => 'email'],
+];
+
+public $syncModelCrmAssociateRules = [
+    [
+        'assocMethod' => 'entity',
+        'provider' => [
+            'hubspot' => [/* ... */],
+            'pipedrive' => true,
+        ],
+    ],
+];
+```
+
+- **Properties** have the names of the [Pipedrive API v2](https://developers.pipedrive.com/docs/api/v1), and custom fields use their 40-character key.
+- **`email` and `phone`** set the primary email and phone of a person. Others that were added in Pipedrive are kept.
+- **Unique search** needs at least one of these, or a custom field: `email`, `phone` or `name` for persons, `name` or `address` for organizations, `title` for deals, and `code` or `name` for products. You can add other properties to narrow it down.
+- **Associations** are fields in Pipedrive: a person has one organization, and a deal has one person and one organization. Use `true` for those, or `[['field' => 'custom field key']]` for a custom field.
+- **Types are strict.** Option fields take the id of the option, and a numeric custom field needs a real number, so add a `float` or `integer` cast to your model.
+- **Hard deletes** move the record to Pipedrive's deleted items, where it's removed after 30 days.
+- **`null` values are skipped**, so the value in Pipedrive stays. Set `SYNC_MODEL_TO_CRM_PROVIDER_PIPEDRIVE_CLEAR_NULL_VALUES=true` to clear it instead.
+- OAuth apps aren't supported, only API tokens.
+
 ### Value conversion
+
+For HubSpot. Pipedrive keeps numbers and booleans as they are, and has no milliseconds in its dates.
 
 | Local value | Sent to HubSpot |
 | --- | --- |
@@ -300,16 +352,16 @@ Every setting has an environment variable. See [.env.example](.env.example) for 
 
 ### Adding a CRM Provider
 
-1. Create a class that implements `Wazza\SyncModelToCrm\Http\Contracts\CrmControllerInterface`. Use `HubSpotController` as the example.
+1. Create a class that implements `Wazza\SyncModelToCrm\Http\Contracts\CrmControllerInterface`. Use `PipedriveController` as the example, and its `InteractsWithCrm` trait for the http client, retries and helpers.
 2. Throw a `CrmApiException` when a request fails. Only leave the object item empty when the record really doesn't exist, otherwise you'll create duplicates.
 3. Optionally implement `SupportsRestore`.
 4. Add it to `api.providers` in the config, and use its name in your models:
 
 ```php
-'pipedrive' => [
-    'controller' => App\Crm\PipedriveController::class,
-    'object_table_mapping' => ['person' => 'user'],
-    'production' => ['access_token' => env('PIPEDRIVE_TOKEN')],
+'salesforce' => [
+    'controller' => App\Crm\SalesforceController::class,
+    'object_table_mapping' => ['Contact' => 'user'],
+    'production' => ['access_token' => env('SALESFORCE_TOKEN')],
 ],
 ```
 
@@ -321,6 +373,7 @@ There are no database changes, and your models keep working. Please check these 
 - **The default log level is now 1** instead of 3. Set `SYNC_MODEL_TO_CRM_LOG_LEVEL=3` to see everything again.
 - **`CrmSyncController` is no longer a singleton.** Chain the calls on one instance, rather than calling `app(CrmSyncController::class)` for each step.
 - **A `baseuri` in your config is now used.** It was ignored before. Leave it at the default unless you use a proxy.
+- **Did you publish the config?** Then copy the new `pipedrive` section from [the package's config](config/sync_modeltocrm.php) before using Pipedrive. Your `api` section replaces the default one completely.
 - **The HubSpot client can now be v10 up to v15.** If your own code uses the client, pin the version you need with `composer require hubspot/api-client:^10.2`.
 
 See the [changelog](CHANGELOG.md) for everything else.
@@ -330,9 +383,10 @@ See the [changelog](CHANGELOG.md) for everything else.
 | Problem | Solution |
 | --- | --- |
 | Nothing happens | Set the log level to `3` and check the log. The mapping may be missing, or not `public` |
+| "No provider controller found for `pipedrive`" | Your published config is from an older version. See [Upgrading](#-upgrading-from-v12) |
 | Status 401 | The token of that environment is missing or wrong. Run `php artisan config:clear` after changing `.env` |
-| Status 403 | The HubSpot app is missing a scope for this object |
-| Status 400 | A mapped property doesn't exist in HubSpot, or has an invalid value. Log level `3` shows HubSpot's explanation |
+| Status 403 | The HubSpot app is missing a scope for this object, or Pipedrive doesn't allow it for this user or account |
+| Status 400 | A mapped property doesn't exist in the CRM, or has an invalid value. Log level `3` shows the CRM's explanation |
 | Duplicate records | Set `$syncModelCrmUniqueSearch`, and use the queue so that a model isn't synced twice at the same time |
 | Queued syncs don't run | Start a worker for the right queue: `php artisan queue:work --queue=crm` |
 
@@ -346,7 +400,7 @@ tail -f storage/logs/laravel.log | grep sync-modeltocrm
 composer test
 ```
 
-The tests run the real HubSpot client against fake responses, so they need no account or token.
+The tests run the real providers against fake responses, so they need no account or token.
 
 ## 🤝 Contributing
 

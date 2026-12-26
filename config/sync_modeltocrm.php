@@ -1,6 +1,7 @@
 <?php
 
 use Wazza\SyncModelToCrm\Http\Controllers\CrmProviders\HubSpotController;
+use Wazza\SyncModelToCrm\Http\Controllers\CrmProviders\PipedriveController;
 
 return [
     // Main switch. When off, nothing is sent to any CRM.
@@ -93,8 +94,33 @@ return [
                     'access_token'  => env('SYNC_MODEL_TO_CRM_PROVIDER_HUBSPOT_SANDBOX_TOKEN'),
                 ],
             ],
+            'pipedrive' => [
+                'controller' => PipedriveController::class,
+
+                // false: a local `null` is left out, so the value in Pipedrive stays.
+                // true:  a local `null` clears the value in Pipedrive.
+                'clear_null_values' => env('SYNC_MODEL_TO_CRM_PROVIDER_PIPEDRIVE_CLEAR_NULL_VALUES', false),
+
+                // CRM object type => local table name (singular or plural)
+                'object_table_mapping' => [
+                    'person'       => 'user',
+                    'organization' => 'entity',
+                    'deal'         => 'order',
+                    'product'      => 'product',
+                ],
+
+                // The access token is a personal API token (Pipedrive > Personal preferences > API).
+                // Only the scheme and host of `baseuri` are used, e.g. https://yourcompany.pipedrive.com
+                'production' => [
+                    'baseuri'       => env('SYNC_MODEL_TO_CRM_PROVIDER_PIPEDRIVE_PRODUCTION_URI', 'https://api.pipedrive.com/api/v2/'),
+                    'access_token'  => env('SYNC_MODEL_TO_CRM_PROVIDER_PIPEDRIVE_PRODUCTION_TOKEN'),
+                ],
+                'sandbox' => [
+                    'baseuri'       => env('SYNC_MODEL_TO_CRM_PROVIDER_PIPEDRIVE_SANDBOX_URI', 'https://api.pipedrive.com/api/v2/'),
+                    'access_token'  => env('SYNC_MODEL_TO_CRM_PROVIDER_PIPEDRIVE_SANDBOX_TOKEN'),
+                ],
+            ],
             // more providers to follow...
-            'pipedrive' => null,
             'salesforce' => null,
             'zohocrm' => null,
         ]

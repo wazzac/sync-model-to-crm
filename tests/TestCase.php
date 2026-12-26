@@ -9,13 +9,14 @@ use Illuminate\Support\Facades\Schema;
 use Orchestra\Testbench\TestCase as OrchestraTestCase;
 use Wazza\SyncModelToCrm\Providers\SyncModelToCrmServiceProvider;
 use Wazza\SyncModelToCrm\Tests\Fixtures\FakeHubSpotController;
+use Wazza\SyncModelToCrm\Tests\Fixtures\FakePipedriveController;
 
 abstract class TestCase extends OrchestraTestCase
 {
     use RefreshDatabase;
 
     /**
-     * Setup the test environment. Without queued responses, any HubSpot request fails the test.
+     * Setup the test environment. Without queued responses, any CRM request fails the test.
      */
     protected function setUp(): void
     {
@@ -62,5 +63,7 @@ abstract class TestCase extends OrchestraTestCase
         ]);
         $app['config']->set('sync_modeltocrm.api.providers.hubspot.controller', FakeHubSpotController::class);
         $app['config']->set('sync_modeltocrm.api.providers.hubspot.production.access_token', 'production-token');
+        $app['config']->set('sync_modeltocrm.api.providers.pipedrive.controller', FakePipedriveController::class);
+        $app['config']->set('sync_modeltocrm.api.providers.pipedrive.sandbox.access_token', 'pipedrive-token');
     }
 }

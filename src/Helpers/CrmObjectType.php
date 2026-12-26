@@ -10,7 +10,8 @@ class CrmObjectType
     /**
      * Get the CRM object type of a model (e.g. contact, company, deal)
      *
-     * `$syncModelCrmRelatedObject` on the model wins. Otherwise the model's table is looked up in the
+     * `$syncModelCrmRelatedObject` on the model wins. It's either a string, or an array with a type per
+     * provider, e.g. ['hubspot' => 'contact', 'pipedrive' => 'person']. Otherwise the model's table is looked up in the
      * provider's `object_table_mapping`, where `user` also matches the table `users`.
      *
      * @param Model $model
@@ -19,8 +20,12 @@ class CrmObjectType
      */
     public static function resolve(Model $model, string $provider): ?string
     {
-        if (!empty($model->syncModelCrmRelatedObject)) {
-            return $model->syncModelCrmRelatedObject;
+        $related = $model->syncModelCrmRelatedObject ?? null;
+        if (is_array($related)) {
+            $related = $related[$provider] ?? null;
+        }
+        if (!empty($related)) {
+            return $related;
         }
 
         $mapping = array_filter(

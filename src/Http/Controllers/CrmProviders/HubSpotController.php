@@ -8,17 +8,11 @@ use Wazza\SyncModelToCrm\Exceptions\SyncModelToCrmException;
 use Wazza\SyncModelToCrm\Helpers\CrmObjectType;
 use Wazza\SyncModelToCrm\Http\Contracts\CrmControllerInterface;
 use Wazza\SyncModelToCrm\Http\Contracts\SupportsRestore;
+use Wazza\SyncModelToCrm\Http\Controllers\CrmProviders\Concerns\InteractsWithCrm;
 use Wazza\SyncModelToCrm\Http\Controllers\Logger\LogController;
 
 use Illuminate\Contracts\Support\Arrayable;
 use Illuminate\Database\Eloquent\Model;
-
-use GuzzleHttp\Client;
-use GuzzleHttp\ClientInterface;
-use GuzzleHttp\HandlerStack;
-use GuzzleHttp\Middleware;
-use Psr\Http\Message\RequestInterface;
-use Psr\Http\Message\ResponseInterface;
 
 use HubSpot\Config;
 use HubSpot\Factory;
@@ -50,6 +44,8 @@ use UnitEnum;
  */
 class HubSpotController implements CrmControllerInterface, SupportsRestore
 {
+    use InteractsWithCrm;
+
     private const PROVIDER = 'hubspot';
 
     // Life Cycle Stages (Property Name `lifecyclestage`; for both contacts and companies)
@@ -128,13 +124,6 @@ class HubSpotController implements CrmControllerInterface, SupportsRestore
     ];
 
     /**
-     * The logger instance
-     *
-     * @var LogController
-     */
-    public $logger;
-
-    /**
      * The HubSpot API client
      *
      * @var \HubSpot\Discovery\Discovery|null
@@ -192,20 +181,6 @@ class HubSpotController implements CrmControllerInterface, SupportsRestore
      * @var string|null
      */
     private $crmObjectType;
-
-    /**
-     * The HubSpot CRM object (search result)
-     *
-     * @var ModelInterface|null
-     */
-    private $crmObject;
-
-    /**
-     * The HubSpot CRM object item (the actual record)
-     *
-     * @var ModelInterface|null
-     */
-    private $crmObjectItem;
 
     /**
      * Connect to the HubSpot API
@@ -300,31 +275,6 @@ class HubSpotController implements CrmControllerInterface, SupportsRestore
 
         // all seems good
         return $this;
-    }
-
-    /**
-     * Get the HubSpot CRM object (contains multiple crm records)
-     * format: [
-     *  'total' => 0,
-     *  'results' => [],
-     *  'paging' => []
-     * ]
-     *
-     * @return ModelInterface|null
-     */
-    public function getCrmObject()
-    {
-        return $this->crmObject;
-    }
-
-    /**
-     * Get the HubSpot CRM object item (the single crm record)
-     *
-     * @return ModelInterface|null
-     */
-    public function getCrmObjectItem()
-    {
-        return $this->crmObjectItem;
     }
 
     /**
@@ -596,170 +546,8 @@ class HubSpotController implements CrmControllerInterface, SupportsRestore
     }
 
     // --------------------------------------------------------------
-    // --- helpers
-    // --------------------------------------------------------------
-
-    /**
-     * Check if the HubSpot CRM object is loaded (has multiple data set)
-     *
-     * @return bool
-     */
-    public function crmObjectLoaded(): bool
-    {
-        return !is_null($this->crmObject);
-    }
-
-    /**
-     * Check if the HubSpot CRM object item is loaded (has single data set)
-     *
-     * @return bool
-     */
-    public function crmObjectItemLoaded(): bool
-    {
-        return !is_null($this->crmObjectItem);
-    }
-
-    /**
-     * Flush the HubSpot CRM object
-     *
-     * @return void
-     */
-    public function crmObjectFlush(): void
-    {
-        $this->crmObject = null;
-    }
-
-    /**
-     * Flush the HubSpot CRM object item
-     *
-     * @return void
-     */
-    public function crmObjectItemFlush(): void
-    {
-        $this->crmObjectItem = null;
-    }
-
-    /**
-     * Get the HubSpot CRM object record total
-     *
-     * @return int
-     */
-    public function getCrmObjectTotal(): int
-    {
-        if (!$this->crmObjectLoaded()) {
-            return 0;
-        }
-        return $this->crmObject['total'] ?? 0;
-    }
-
-    /**
-     * Get the HubSpot CRM object results
-     *
-     * @return array
-     */
-    public function getCrmObjectResults(): array
-    {
-        if (!$this->crmObjectLoaded()) {
-            return [];
-        }
-        return $this->crmObject['results'] ?? [];
-    }
-
-    /**
-     * Get the HubSpot CRM object first result
-     *
-     * @return ModelInterface|null
-     */
-    public function getCrmObjectFirstItem()
-    {
-        if (!$this->crmObjectLoaded()) {
-            return null;
-        }
-        return $this->crmObject['results'][0] ?? null;
-    }
-
-    /**
-     * Get the HubSpot CRM object paging
-     *
-     * @return ModelInterface|null
-     */
-    public function getCrmObjectPaging()
-    {
-        if (!$this->crmObjectLoaded()) {
-            return null;
-        }
-        return $this->crmObject['paging'] ?? null;
-    }
-
-    // --------------------------------------------------------------
     // --- http (not part of interface) -----------------------------
     // --------------------------------------------------------------
-
-    /**
-     * Create the http client. Override this to add your own middleware.
-     *
-     * @return ClientInterface
-     */
-    protected function httpClient(): ClientInterface
-    {
-        $handler = $this->httpHandler();
-        $handler->push(Middleware::retry(
-            fn (int $retries, RequestInterface $request, ?ResponseInterface $response = null) =>
-                $response !== null && $this->shouldRetry($retries, $request, $response),
-            fn (int $retries, ?ResponseInterface $response = null) => $this->retryDelay($retries, $response)
-        ), 'smtc_retry');
-
-        return new Client([
-            'handler' => $handler,
-            'timeout' => (float) config('sync_modeltocrm.http.timeout', 30),
-            'connect_timeout' => (float) config('sync_modeltocrm.http.connect_timeout', 10),
-        ]);
-    }
-
-    /**
-     * Create the http handler
-     *
-     * @return HandlerStack
-     */
-    protected function httpHandler(): HandlerStack
-    {
-        return HandlerStack::create();
-    }
-
-    /**
-     * Should a response be retried? A rate limited request was never processed, so it's always safe.
-     * After a server error we can't know that, so then anything that creates a record isn't retried.
-     *
-     * @param int $retries
-     * @param RequestInterface $request
-     * @param ResponseInterface $response
-     * @return bool
-     */
-    private function shouldRetry(int $retries, RequestInterface $request, ResponseInterface $response): bool
-    {
-        if ($retries >= (int) config('sync_modeltocrm.http.max_retries', 2)) {
-            return false;
-        }
-        if ($response->getStatusCode() === 429) {
-            return true;
-        }
-        $repeatable = $request->getMethod() !== 'POST' || str_ends_with($request->getUri()->getPath(), '/search');
-        return $repeatable && in_array($response->getStatusCode(), [500, 502, 503, 504], true);
-    }
-
-    /**
-     * Get the delay before a retry, in milliseconds. Follows the `Retry-After` header up to 10 seconds.
-     *
-     * @param int $retries
-     * @param ResponseInterface|null $response
-     * @return int
-     */
-    protected function retryDelay(int $retries, ?ResponseInterface $response = null): int
-    {
-        $retryAfter = $response?->getHeaderLine('Retry-After');
-        $seconds = is_numeric($retryAfter) ? (float) $retryAfter : 2 ** ($retries - 1);
-        return (int) (1000 * max(0, min(10, $seconds)));
-    }
 
     /**
      * Run a HubSpot request and convert its errors
@@ -830,21 +618,6 @@ class HubSpotController implements CrmControllerInterface, SupportsRestore
             return $matches[1];
         }
         return null;
-    }
-
-    /**
-     * Get the scheme and host of the configured uri. The HubSpot client adds the paths itself.
-     *
-     * @param string|null $uri
-     * @return string|null
-     */
-    private function host(?string $uri): ?string
-    {
-        $parts = parse_url((string) $uri);
-        if (empty($parts['scheme']) || empty($parts['host'])) {
-            return null;
-        }
-        return $parts['scheme'] . '://' . $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '');
     }
 
     // --------------------------------------------------------------
@@ -919,19 +692,6 @@ class HubSpotController implements CrmControllerInterface, SupportsRestore
             is_object($value) && !$value instanceof Stringable => json_encode($value),
             default => (string) $value,
         };
-    }
-
-    /**
-     * Is the attribute cast to a date without a time?
-     *
-     * @param Model $model
-     * @param string|null $attribute
-     * @return bool
-     */
-    private function isDateAttribute(Model $model, ?string $attribute): bool
-    {
-        $cast = $model->getCasts()[$attribute] ?? null;
-        return is_string($cast) && in_array(explode(':', $cast)[0], ['date', 'immutable_date'], true);
     }
 
     /**

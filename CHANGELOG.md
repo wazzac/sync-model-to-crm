@@ -28,6 +28,9 @@ This release fixes several bugs that could create duplicate CRM records or skip 
 
 ### Added
 
+- **Pipedrive support**, for persons, organizations, deals and products. It uses version 2 of the Pipedrive API. See [Using Pipedrive](README.md#using-pipedrive).
+- `$syncModelCrmRelatedObject` can be an array with a type per provider, so one model can sync to HubSpot and Pipedrive.
+- `InteractsWithCrm` trait, with the http client, retries and helpers for custom providers.
 - **Laravel 13 support**, and HubSpot client v10 up to v15.
 - **Deals, tickets, products, line items and custom objects**, besides contacts and companies, plus more association type constants.
 - **Queue support** with `SyncModelToCrmJob`, `syncToCrmQueued()` and `SYNC_MODEL_TO_CRM_QUEUE_ENABLED`.
@@ -41,7 +44,7 @@ This release fixes several bugs that could create duplicate CRM records or skip 
 - If HubSpot reports that a record already exists, that record is updated instead.
 - `SYNC_MODEL_TO_CRM_PROVIDER_HUBSPOT_CLEAR_NULL_VALUES`, to clear HubSpot properties when the local value is `null`.
 - `AGENTS.md`, `CLAUDE.md`, `.env.example`, `.gitattributes` and a CI workflow.
-- A real test suite: from 6 tests, 2 of them placeholders, to 91.
+- A real test suite: from 6 tests, 2 of them placeholders, to 132.
 
 ### Changed
 

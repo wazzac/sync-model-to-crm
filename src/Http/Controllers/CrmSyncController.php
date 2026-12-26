@@ -775,7 +775,8 @@ class CrmSyncController extends BaseController
                 continue;
             }
 
-            $targets[] = [$objectType, $crmObjectId, $specs];
+            // `true` = associate with the provider's defaults
+            $targets[] = [$objectType, $crmObjectId, is_array($specs) ? $specs : []];
         }
 
         // (2) associate them. Rules can share an object type (e.g. an employer and a reseller company), so
