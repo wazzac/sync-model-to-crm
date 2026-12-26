@@ -53,7 +53,8 @@ By the mapped id first. If the CRM returns 404, or there is no mapping, by the u
 ### Errors
 
 - `ConfigurationException` always throws, because retrying can't fix it.
-- `CrmApiException` is logged, announced with `ModelSyncToCrmFailed` and by default not thrown, so a CRM outage never stops a model from being saved. The queue job uses `throwOnFailure()`, so the queue can retry.
+- `CrmApiException` is logged, announced with `ModelSyncToCrmFailed` and by default not thrown, so a CRM outage never stops a model from being saved. The queue job uses `throwOnFailure()`, so the queue can retry. With several failures a retryable one is thrown.
+- A **value** that can't be searched is a `CrmApiException` with status 400, because one odd record must not break a save or a backfill. A **column or field type** that can't be searched is a `ConfigurationException`.
 - Both extend `SyncModelToCrmException`.
 
 ### Pipedrive
@@ -61,7 +62,7 @@ By the mapped id first. If the CRM returns 404, or there is no mapping, by the u
 - Uses **API v2** with plain Guzzle. The v1 endpoints are out of support since August 2026, and the official PHP client only allows Guzzle 7. The OpenAPI spec is at `https://developers.pipedrive.com/docs/api/v1/openapi-v2.yaml`.
 - **Search results are only candidates.** The search takes one term, can't target one custom field and returns summaries, so `search()` loads the complete records and checks every filter itself.
 - **A deleted record exists for another 30 days** with `is_deleted`, and counts as not found.
-- **`emails` and `phones` are replaced as a whole**, so `replacePrimary()` must keep the other items.
+- **`emails` and `phones` are replaced as a whole**, so `replacePrimary()` must keep the other items, also the primary one if the person was matched by a secondary email.
 - **There is no association API.** `associate()` sets a field such as `org_id`.
 - **Types are strict**: numeric strings are rejected, so `propertyValue()` converts the known numeric fields.
 - **Redirects are off**, because Guzzle would forward the `x-api-token` header to another host.
@@ -101,7 +102,7 @@ By the mapped id first. If the CRM returns 404, or there is no mapping, by the u
 
 - **Never treat an API error as "not found".** Only a real 404 or an empty search result may lead to a create. Anything else must throw, otherwise an outage creates duplicates.
 - **Never search with an empty filter value or without filters.** The CRM could return an unrelated record, which would then be overwritten.
-- **Never log property values or tokens, or put them in exception messages.** Log property names. The CRM's own error messages can repeat values, so they are only logged at level 3. A test checks this.
+- **Never log property values or tokens, or put them in exception messages.** Log property names. The CRM's own error messages can repeat values, so they are only logged at level 3. Never add a client exception as the previous one either, because Laravel writes the whole chain to the log and `failed_jobs`: use `noResponse()`. Tests check this.
 - **Don't make `CrmSyncController` a singleton.** It holds the state of one sync, which would leak into the next in queue workers and Octane.
 - **Call the HubSpot client with named arguments.** Client v14 swapped the first two parameters of `update()`, and both are strings.
 - **Don't add methods to `CrmControllerInterface`** in a minor release, because it breaks custom providers. Use an optional interface such as `SupportsRestore`.
@@ -112,7 +113,8 @@ By the mapped id first. If the CRM returns 404, or there is no mapping, by the u
 - **Associations are led by the local model.** `associate()` removes the record's other associations of the same object type. `$keepObjectIds` protects targets of other rules, and `null` disables removal when not every target is known. New associations are added before old ones are removed.
 - **HubSpot adds its own association types** (unlabeled and primary), so extra remote types count as a match.
 - **`update()` sends only the properties that differ** from the loaded record. `null`, an empty string and a missing property are equal.
-- **Hard deletes never use the queue**, because a worker can't load the model any more.
+- **Hard deletes never use the queue**, because a worker can't load the model any more. Inline deletes wait for the commit, inline saves don't.
+- **`whileLocked()` covers finding or creating an unmapped record.** Associations run outside the lock, so that two syncs can't wait for each other. There is no lock inside a transaction, where other syncs can't see the mapping anyway.
 - **A restore with both automatic traits syncs twice**: Eloquent's `restore()` saves the model first.
 - **`object_type` in the mapping table is the model's table name**, not its class. Renaming a table orphans its mappings.
 - **The `object_id` column type is chosen at migration time** from `db.primary_key_format`, and applies to all models.

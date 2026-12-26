@@ -628,7 +628,7 @@ class ZohoController implements CrmControllerInterface, SupportsRestore
      * @param string $property
      * @param mixed $value
      * @return string
-     * @throws ConfigurationException
+     * @throws SyncModelToCrmException
      */
     private function coqlCondition(string $property, mixed $value): string
     {
@@ -638,7 +638,8 @@ class ZohoController implements CrmControllerInterface, SupportsRestore
         }
         if (in_array($type, self::NUMBER_TYPES, true) || $type === 'bigint') {
             if (!is_numeric($value)) {
-                throw new ConfigurationException('The value of the unique search property `' . $property . '` is not a number.');
+                // one odd value should only fail its own sync, but retrying doesn't help
+                throw new CrmApiException('The value of the unique search property `' . $property . '` is not a number.', 400);
             }
             return $property . ' = ' . (is_string($value) ? trim($value) : json_encode($value));
         }
@@ -655,7 +656,7 @@ class ZohoController implements CrmControllerInterface, SupportsRestore
         $parts = array_map('trim', preg_split("/['\\\\]+/", $value));
         usort($parts, fn (string $a, string $b) => strlen($b) <=> strlen($a));
         if ($parts[0] === '') {
-            throw new ConfigurationException('The value of the unique search property `' . $property . '` has no text to search for.');
+            throw new CrmApiException('The value of the unique search property `' . $property . '` has no text to search for.', 400);
         }
         return $property . " like '%" . $parts[0] . "%'";
     }
@@ -903,7 +904,7 @@ class ZohoController implements CrmControllerInterface, SupportsRestore
             $response = $this->client->request($method, $url, $options);
             return [$response->getStatusCode(), (string) $response->getBody()];
         } catch (GuzzleException $e) {
-            throw new CrmApiException('Zoho could not ' . $subject . '. Status: no response.', 0, null, $e);
+            throw $this->noResponse('Zoho could not ' . $subject . '.', $e);
         }
     }
 

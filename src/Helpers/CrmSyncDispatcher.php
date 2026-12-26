@@ -29,9 +29,17 @@ class CrmSyncDispatcher
             return;
         }
 
-        app(CrmSyncController::class)
+        $sync = fn () => app(CrmSyncController::class)
             ->setActions($actions)
             ->setModel($model)
             ->execute($associations);
+
+        // a delete that's rolled back must not reach the CRM. Without a transaction this runs right away.
+        if (!$model->exists || in_array(CrmSyncController::EXEC_ACTION_DELETE, (array) $actions, true)) {
+            $model->getConnection()->afterCommit($sync);
+            return;
+        }
+
+        $sync();
     }
 }

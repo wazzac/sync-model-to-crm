@@ -548,6 +548,9 @@ class PipedriveController implements CrmControllerInterface, SupportsRestore
     /**
      * Replace the primary email or phone, and keep the others. The API replaces the complete list.
      *
+     * If the new value is already in the list, it only becomes the primary one, and nothing is removed.
+     * The record can be matched by a secondary email, so the primary one isn't always an old local value.
+     *
      * @param array $items
      * @param string|null $value `null` to remove the primary one
      * @return array
@@ -555,11 +558,20 @@ class PipedriveController implements CrmControllerInterface, SupportsRestore
     private function replacePrimary(array $items, ?string $value): array
     {
         $label = 'work';
+        $existing = null;
+        foreach ($items as $item) {
+            if ($value !== null && strcasecmp((string) $item['value'], $value) === 0) {
+                $existing ??= $item;
+            } elseif (!empty($item['primary'])) {
+                $label = $item['label'] ?? $label;
+            }
+        }
+        $label = $existing['label'] ?? $label;
+
         $others = [];
         foreach ($items as $item) {
-            if (!empty($item['primary'])) {
-                $label = $item['label'] ?? $label;
-            } elseif ($value === null || strcasecmp((string) $item['value'], $value) !== 0) {
+            $isValue = $value !== null && strcasecmp((string) $item['value'], $value) === 0;
+            if (!$isValue && (empty($item['primary']) || $existing !== null)) {
                 $others[] = ['value' => $item['value'], 'label' => $item['label'] ?? 'work', 'primary' => false];
             }
         }
@@ -773,12 +785,12 @@ class PipedriveController implements CrmControllerInterface, SupportsRestore
             throw new SyncModelToCrmException('Pipedrive API not connected. Connect first using the `connect` method.');
         }
 
-        $message = 'Pipedrive could not ' . $action . ' the ' . $this->crmObjectType . '. Status: ';
+        $message = 'Pipedrive could not ' . $action . ' the ' . $this->crmObjectType . '.';
         try {
             $response = $this->client->request($method, $path, $options);
             $body = (string) $response->getBody();
         } catch (GuzzleException $e) {
-            throw new CrmApiException($message . 'no response.', 0, null, $e);
+            throw $this->noResponse($message, $e);
         }
 
         $status = $response->getStatusCode();
@@ -789,6 +801,6 @@ class PipedriveController implements CrmControllerInterface, SupportsRestore
 
         $error = $json['error'] ?? null;
         $this->logger->errorLow('Pipedrive response: ' . (is_string($error) ? $error : 'none'));
-        throw new CrmApiException($message . $status . '.', $status, $body);
+        throw new CrmApiException($message . ' Status: ' . $status . '.', $status, $body);
     }
 }

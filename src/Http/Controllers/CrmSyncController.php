@@ -12,7 +12,14 @@ use Wazza\SyncModelToCrm\Exceptions\ConfigurationException;
 use Wazza\SyncModelToCrm\Exceptions\CrmApiException;
 use Wazza\SyncModelToCrm\Exceptions\SyncModelToCrmException;
 use Wazza\SyncModelToCrm\Helpers\CrmObjectType;
+use Wazza\SyncModelToCrm\Helpers\DateAttribute;
+use Closure;
+use DateTimeInterface;
+use Illuminate\Contracts\Cache\LockProvider;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Cache;
+use Throwable;
 
 /**
  * Sync Class CrmSyncController
@@ -30,6 +37,10 @@ class CrmSyncController extends BaseController
     public const EXEC_ACTION_UPDATE = 'update';
     public const EXEC_ACTION_DELETE = 'delete';
     public const EXEC_ACTION_RESTORE = 'restore';
+
+    // how long a sync may keep the lock on an unmapped model, and how long another one waits for it
+    private const LOCK_SECONDS = 300;
+    private const LOCK_WAIT_SECONDS = 10;
 
     // set attempt actions
     private $attemptCreate = false;
@@ -278,6 +289,26 @@ class CrmSyncController extends BaseController
 
         // done
         return $this;
+    }
+
+    /**
+     * Get the environments the model syncs to
+     *
+     * @return array<int, string>
+     */
+    public function getEnvironments(): array
+    {
+        return array_values(array_filter((array) $this->environment));
+    }
+
+    /**
+     * Get the providers that have a property mapping
+     *
+     * @return array<int, string>
+     */
+    public function getProviders(): array
+    {
+        return array_map('strval', array_keys(array_filter($this->propertyMapping)));
     }
 
     /**
@@ -622,7 +653,7 @@ class CrmSyncController extends BaseController
                     // one failing environment shouldn't stop the others
                     $this->logger->errorHigh('[' . $environment . '][' . $provider . '] CRM sync failed for `' . $this->model->getTable() . '` id `' . $this->model->getKey() . '`: ' . $e->getMessage());
                     event(new ModelSyncToCrmFailed($this->model, $provider, $environment, $e));
-                    $failure ??= $e;
+                    $failure = $this->mostRetryable($failure, $e);
                 }
             }
         }
@@ -657,21 +688,31 @@ class CrmSyncController extends BaseController
         try {
             $crmObject->setup($this->model, $mapping);
 
-            // load the crm record, if it exists
-            $keyLookup = $this->findKeyLookup($this->model, $provider, $environment, $objectType);
-            $crmObject->load(
-                $keyLookup?->ext_object_id,
-                $this->filterValues($this->model, $this->uniqueFilters[$provider] ?? [])
-            );
+            $process = function (?SmtcExternalKeyLookup $keyLookup) use ($crmObject, $provider, $environment, $objectType): ?string {
+                // load the crm record, if it exists
+                $crmObject->load(
+                    $keyLookup?->ext_object_id,
+                    $this->filterValues($this->model, $this->uniqueFilters[$provider] ?? [])
+                );
 
-            // process it and remember which crm record belongs to the model
-            $action = $this->applyAction($crmObject);
-            if ($action === self::EXEC_ACTION_DELETE && $crmObject->getCrmObjectItem() === null) {
-                // the crm record is gone, so the mapping is of no use any more
-                $keyLookup?->delete();
-            } else {
-                $this->rememberCrmObject($this->model, $crmObject, $provider, $environment, $objectType, $keyLookup);
-            }
+                // process it and remember which crm record belongs to the model
+                $action = $this->applyAction($crmObject);
+                if ($action === self::EXEC_ACTION_DELETE && $crmObject->getCrmObjectItem() === null) {
+                    // the crm record is gone, so the mapping is of no use any more
+                    $keyLookup?->delete();
+                } else {
+                    $this->rememberCrmObject($this->model, $crmObject, $provider, $environment, $objectType, $keyLookup);
+                }
+                return $action;
+            };
+
+            // the associations stay outside the lock, so two syncs can never wait for each other
+            $keyLookup = $this->findKeyLookup($this->model, $provider, $environment, $objectType);
+            $action = !empty($keyLookup?->ext_object_id)
+                ? $process($keyLookup)
+                : $this->whileLocked($this->model, $provider, $environment, fn () => $process(
+                    $this->findKeyLookup($this->model, $provider, $environment, $objectType)
+                ));
             $crmObject->logger->infoLow('CRM record processed. Action: `' . ($action ?? 'none') . '`.');
 
             // process the associations, unless there is nothing (left) to associate
@@ -766,7 +807,7 @@ class CrmSyncController extends BaseController
                 $crmObjectId = $this->resolveAssociatedCrmId($associatedModel, $objectType, $provider, $environment);
             } catch (CrmApiException $e) {
                 $crmObject->logger->errorHigh('Association `' . $method . '` failed: ' . $e->getMessage());
-                $failure ??= $e;
+                $failure = $this->mostRetryable($failure, $e);
                 $incomplete[$objectType] = true;
                 continue;
             }
@@ -789,7 +830,7 @@ class CrmSyncController extends BaseController
                 $crmObject->associate($objectType, $crmObjectId, $specs, $keep);
             } catch (CrmApiException $e) {
                 $crmObject->logger->errorHigh('Association with `' . $objectType . '` failed: ' . $e->getMessage());
-                $failure ??= $e;
+                $failure = $this->mostRetryable($failure, $e);
             }
         }
 
@@ -830,11 +871,20 @@ class CrmSyncController extends BaseController
 
         try {
             $crmObject->setup($model, $mapping);
-            $crmObject->load(null, $this->filterValues($model, $model->syncModelCrmUniqueSearch[$provider] ?? []));
-            $crmObject->getCrmObjectItem() === null ? $crmObject->create() : $crmObject->update();
-            $this->rememberCrmObject($model, $crmObject, $provider, $environment, $objectType, $keyLookup);
 
-            return $this->crmObjectId($crmObject);
+            return $this->whileLocked($model, $provider, $environment, function () use ($model, $crmObject, $provider, $environment, $objectType) {
+                // another sync could have created it while we waited for the lock
+                $keyLookup = $this->findKeyLookup($model, $provider, $environment, $objectType);
+                if (!empty($keyLookup?->ext_object_id)) {
+                    return (string) $keyLookup->ext_object_id;
+                }
+
+                $crmObject->load(null, $this->filterValues($model, $model->syncModelCrmUniqueSearch[$provider] ?? []));
+                $crmObject->getCrmObjectItem() === null ? $crmObject->create() : $crmObject->update();
+                $this->rememberCrmObject($model, $crmObject, $provider, $environment, $objectType, $keyLookup);
+
+                return $this->crmObjectId($crmObject);
+            });
         } finally {
             $crmObject->disconnect();
         }
@@ -843,6 +893,61 @@ class CrmSyncController extends BaseController
     // --------------------------------------------------------------
     // -- helpers ---------------------------------------------------
     // --------------------------------------------------------------
+
+    /**
+     * Find or create the crm record of an unmapped model, while no other sync can do the same.
+     * Otherwise two syncs could both find nothing, and both create it.
+     *
+     * @param Model $model
+     * @param string $provider
+     * @param string $environment
+     * @param Closure $callback
+     * @return mixed The result of the callback
+     * @throws SyncModelToCrmException
+     */
+    private function whileLocked(Model $model, string $provider, string $environment, Closure $callback): mixed
+    {
+        // Other syncs can't see our mapping before the transaction is committed, so a lock wouldn't help.
+        // A failed query of a database lock could even break the transaction.
+        $inTransaction = app()->bound('db.transactions') && app('db.transactions')->callbackApplicableTransactions()->isNotEmpty();
+        if ($inTransaction || !Cache::getStore() instanceof LockProvider) {
+            return $callback();
+        }
+
+        $lock = null;
+        try {
+            $lock = Cache::lock('sync-modeltocrm:' . implode(':', [$provider, $environment, $model->getTable(), $model->getKey()]), self::LOCK_SECONDS);
+            $lock->block(self::LOCK_WAIT_SECONDS);
+        } catch (LockTimeoutException) {
+            throw new CrmApiException('Another sync is still creating the ' . $provider . ' record of `' . $model->getTable() . '` id `' . $model->getKey() . '`.', retryable: true);
+        } catch (Throwable $e) {
+            // a cache problem shouldn't stop the sync
+            $this->logger->errorHigh('Syncing without a lock, because the cache failed: ' . get_class($e));
+            $lock = null;
+        }
+
+        try {
+            return $callback();
+        } finally {
+            try {
+                $lock?->release();
+            } catch (Throwable $e) {
+                $this->logger->errorHigh('The sync lock was not released, because the cache failed: ' . get_class($e));
+            }
+        }
+    }
+
+    /**
+     * Pick the failure to throw. The queue only retries when that one is temporary, so it goes first.
+     *
+     * @param CrmApiException|null $current
+     * @param CrmApiException $new
+     * @return CrmApiException
+     */
+    private function mostRetryable(?CrmApiException $current, CrmApiException $new): CrmApiException
+    {
+        return $current === null || (!$current->isRetryable() && $new->isRetryable()) ? $new : $current;
+    }
 
     /**
      * Create and connect the controller of a provider
@@ -884,7 +989,8 @@ class CrmSyncController extends BaseController
     }
 
     /**
-     * Replace the local property names of the unique filters with their values
+     * Replace the local property names of the unique filters with their values. The provider doesn't know
+     * the casts of the model, so a date without a time is converted here.
      *
      * @param Model $model
      * @param array $filters
@@ -894,7 +1000,10 @@ class CrmSyncController extends BaseController
     {
         $values = [];
         foreach ($filters as $localProperty => $crmProperty) {
-            $values[$crmProperty] = $model->{$localProperty} ?? null;
+            $value = $model->{$localProperty} ?? null;
+            $values[$crmProperty] = $value instanceof DateTimeInterface && DateAttribute::isDateOnly($model, (string) $localProperty)
+                ? $value->format('Y-m-d')
+                : $value;
         }
         return $values;
     }

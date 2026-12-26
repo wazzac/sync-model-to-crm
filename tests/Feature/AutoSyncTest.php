@@ -1,6 +1,7 @@
 <?php
 
 use GuzzleHttp\Psr7\Response;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Wazza\SyncModelToCrm\Exceptions\CrmApiException;
 use Wazza\SyncModelToCrm\Jobs\SyncModelToCrmJob;
@@ -63,6 +64,28 @@ it('queues automatic syncs when configured, except hard deletes', function () {
     Queue::assertCount(2);
 });
 
+it('does not sync a delete that was rolled back', function (string $method) {
+    $user = AutoSyncUser::withoutEvents(fn () => AutoSyncUser::create(['email' => 'jane@example.com']));
+    mapToCrm($user, '501');
+    try {
+        DB::transaction(function () use ($user, $method) {
+            $user->{$method}();
+            throw new RuntimeException('Rolled back');
+        });
+    } catch (RuntimeException) {
+    }
+    expect(sent())->toBe([]);
+    expect(crmId($user))->toBe('501');
+
+    // and syncs after the commit
+    hubspot(record('501'), $method === 'delete' ? record('501') : new Response(204));
+    DB::transaction(function () use ($user, $method) {
+        AutoSyncUser::find($user->id)->{$method}();
+        expect(sent())->toBe([]);
+    });
+    expect(sent())->toHaveCount(2);
+})->with(['delete', 'forceDelete']);
+
 it('queues nothing when disabled', function () {
     Queue::fake();
     config(['sync_modeltocrm.enabled' => false, 'sync_modeltocrm.queue.enabled' => true]);
@@ -114,6 +137,13 @@ describe('the command', function () {
         $this->artisan('sync-modeltocrm:sync', ['model' => User::class, '--id' => [2], '--environment' => ['sandbox']])->assertSuccessful();
         expect(crmId(User::find(2)))->toBe('2');
     });
+
+    it('fails when the model does not use an environment or provider', function (array $input, string $message) {
+        $this->artisan('sync-modeltocrm:sync', ['model' => User::class] + $input)->expectsOutputToContain($message)->assertFailed();
+    })->with([
+        [['--environment' => ['production']], 'environment `production`. Available: sandbox.'],
+        [['--provider' => ['hubspot', 'hubspt'], '--queue' => true], 'provider `hubspt`. Available: hubspot.'],
+    ]);
 
     it('can queue the records', function () {
         Queue::fake();

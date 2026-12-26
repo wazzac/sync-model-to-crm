@@ -152,7 +152,7 @@ describe('searching', function () {
     it('refuses a value that does not fit the type', function () {
         hubspot(sfToken(), sfFields(['F__c' => 'double']));
         salesforce(new Ride(['name' => 'x']), ['name' => 'LastName'])->load(null, ['F__c' => '1 OR Name != null']);
-    })->throws(ConfigurationException::class);
+    })->throws(CrmApiException::class, 'not a valid double');
 
     it('never searches with an empty value', function () {
         hubspot(sfToken(), sfFields());

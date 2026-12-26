@@ -768,7 +768,7 @@ class MondayController implements CrmControllerInterface, SupportsRestore
      * @param string $property
      * @param mixed $value
      * @return array{column_id: string, compare_value: mixed, operator: string}
-     * @throws ConfigurationException
+     * @throws SyncModelToCrmException
      */
     private function searchRule(string $property, mixed $value): array
     {
@@ -780,7 +780,10 @@ class MondayController implements CrmControllerInterface, SupportsRestore
             is_string($value) && $type === 'phone' && $this->digits($value) !== '' => ['contains_text', $this->digits($value)],
             is_string($value) && $type === 'status' => ['contains_terms', $value],
             is_float($value) && $type === 'numbers' => ['any_of', [$value]],
-            default => throw new ConfigurationException('monday.com can not search by the property `' . $property . '` (' . $type . ') with this value.'),
+            // one odd value should only fail its own sync, but retrying doesn't help
+            in_array($type, ['name', 'email', 'text', 'long_text', 'phone', 'status', 'numbers'], true) =>
+                throw new CrmApiException('monday.com can not search by the property `' . $property . '` (' . $type . ') with this value.', 400),
+            default => throw new ConfigurationException('monday.com can not search by the property `' . $property . '` (' . $type . ').'),
         };
         return ['column_id' => $property, 'compare_value' => $compare, 'operator' => $operator];
     }
@@ -1005,7 +1008,7 @@ class MondayController implements CrmControllerInterface, SupportsRestore
                 'json' => ['query' => $query, 'variables' => $variables],
             ]);
         } catch (GuzzleException $e) {
-            throw new CrmApiException('monday.com could not ' . $subject . '. Status: no response.', 0, null, $e);
+            throw $this->noResponse('monday.com could not ' . $subject . '.', $e);
         }
 
         $status = $response->getStatusCode();

@@ -190,7 +190,12 @@ describe('searching', function () {
     it('refuses values that can not be searched', function (string $type, mixed $value) {
         hubspot(zToken(), zFields(zField('F', $type)));
         zoho(new Van(['name' => 'x']), ['name' => 'Last_Name'])->load(null, ['F' => $value]);
-    })->with([['integer', '1 or id is not null'], ['bigint', 'x'], ['text', "'"], ['multiselectpicklist', ['a']]])->throws(ConfigurationException::class);
+    })->with([['integer', '1 or id is not null'], ['bigint', 'x'], ['text', "'"]])->throws(CrmApiException::class, 'The value of the unique search property');
+
+    it('refuses fields that can not be searched', function () {
+        hubspot(zToken(), zFields(zField('F', 'multiselectpicklist')));
+        zoho(new Van(['name' => 'x']), ['name' => 'Last_Name'])->load(null, ['F' => ['a']]);
+    })->throws(ConfigurationException::class);
 
     it('never searches with an empty value', function () {
         hubspot(zToken(), zFields());

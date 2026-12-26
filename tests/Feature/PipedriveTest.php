@@ -107,11 +107,38 @@ describe('create and update', function () {
         ]]);
     });
 
-    it('promotes an email that was already a secondary one', function () {
-        mapToPipedrive($this->user, '5', 'person');
-        hubspot(pd(person(5, ['emails' => emails('old@example.com', 'JANE@example.com')])), pd(person(5)));
+    it('keeps the primary email of a person that was found by a secondary one', function () {
+        $person = person(5, ['emails' => emails('work@example.com', 'JANE@example.com', 'other@example.com')]);
+        hubspot(pdFound([5]), pd([$person]), pd($person));
         $this->user->syncToCrm();
-        expect(array_column(sentBody(1)['emails'], 'value'))->toBe(['jane@example.com']);
+        expect(sentBody(2)['emails'])->toBe([
+            ['value' => 'jane@example.com', 'label' => 'home', 'primary' => true],
+            ['value' => 'work@example.com', 'label' => 'work', 'primary' => false],
+            ['value' => 'other@example.com', 'label' => 'home', 'primary' => false],
+        ]);
+    });
+
+    it('finds a person by a date', function () {
+        $user = User::find($this->user->id)->mergeCasts(['email' => 'date']);
+        $user->email = '1990-05-01';
+        $user->syncModelCrmPropertyMapping = ['pipedrive' => ['name' => 'name', 'email' => HASH]];
+        $user->syncModelCrmUniqueSearch = ['pipedrive' => ['email' => HASH]];
+        $user->syncModelCrmRelatedObject = 'person';
+        $user->syncModelCrmActiveRules = [];
+        hubspot(pdFound([5]), pd([person(5, ['custom_fields' => [HASH => '1990-05-01']])]));
+        $user->syncToCrm();
+        expect(pdCrmId($user))->toBe('5');
+    });
+
+    it('never has the search term in an exception', function () {
+        FakeHubSpotController::$mock->append(new ConnectException('cURL error 28: Timeout for https://x.test/?term=jane@example.com', new Request('GET', 'x')));
+        try {
+            app(Wazza\SyncModelToCrm\Http\Controllers\CrmSyncController::class)->setModel($this->user)->throwOnFailure()->execute();
+            $this->fail('Nothing was thrown.');
+        } catch (CrmApiException $e) {
+            expect((string) $e)->toContain('no response (cURL error 28).')->not->toContain('?term=');
+            expect($e->isRetryable())->toBeTrue();
+        }
     });
 
     it('sends nothing when nothing changed', function () {

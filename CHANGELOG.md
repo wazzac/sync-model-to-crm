@@ -12,6 +12,10 @@ This release fixes several bugs that could create duplicate CRM records or skip 
 - **New records weren't mapped.** The id of a created record was lost, so the mapping was only saved by a later sync, and associations failed right after a create.
 - **A record removed from the CRM was created again on every save**, because its old mapping was never replaced.
 - **State leaked between syncs.** The controller was a singleton, so actions of one sync carried over to the next, and the log identifier kept growing in queue workers and Octane.
+- **Two syncs at the same time could both create the same record**, for example the company of two contacts. Creating a record now uses a cache lock.
+- **A hard or soft delete that was rolled back still reached the CRM.** Deletes now wait for the database transaction to commit.
+- Unique search filters with a `date` cast were searched as a UTC time, so an existing record could be missed.
+- Personal data in the response of HubSpot could end up in the log and the `failed_jobs` table through the original client exception.
 - Passing an array of environments or providers skipped all of them.
 - Restoring a model didn't apply its active rules.
 - Creating a record failed for models without `$syncModelCrmActiveRules`.
@@ -47,7 +51,7 @@ This release fixes several bugs that could create duplicate CRM records or skip 
 - If HubSpot reports that a record already exists, that record is updated instead.
 - `SYNC_MODEL_TO_CRM_PROVIDER_HUBSPOT_CLEAR_NULL_VALUES`, to clear HubSpot properties when the local value is `null`.
 - `AGENTS.md`, `CLAUDE.md`, `.env.example`, `.gitattributes` and a CI workflow.
-- A real test suite: from 6 tests, 2 of them placeholders, to 315.
+- A real test suite: from 6 tests, 2 of them placeholders, to 330.
 
 ### Changed
 

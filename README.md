@@ -235,7 +235,11 @@ SYNC_MODEL_TO_CRM_QUEUE_ENABLED=true
 SYNC_MODEL_TO_CRM_QUEUE_NAME=crm
 ```
 
-The automatic traits then dispatch a `SyncModelToCrmJob`. It waits for your database transaction to commit, syncs one model at a time to prevent duplicates, and retries temporary failures. `syncToCrmQueued()` always uses the queue. Hard deletes always run right away, because there is no model left for a worker to load.
+The automatic traits then dispatch a `SyncModelToCrmJob`. It waits for your database transaction to commit, syncs one model at a time to prevent duplicates, and retries temporary failures. `syncToCrmQueued()` always uses the queue. Hard deletes don't use the queue, because there is no model left for a worker to load. They run right after your transaction commits.
+
+**Without the queue, a save inside a database transaction syncs before the commit**, so the CRM keeps the change if you roll back. Deletes always wait for the commit.
+
+A record that isn't mapped yet is found or created under a [cache lock](https://laravel.com/docs/cache#atomic-locks), so that two workers can't both create the same company. Workers on several servers need a shared cache for this, such as Redis or the database.
 
 ### Sync existing models
 
@@ -249,7 +253,7 @@ php artisan sync-modeltocrm:sync User --id=1 --id=2 --environment=sandbox
 php artisan sync-modeltocrm:sync User --queue
 ```
 
-Also available: `--provider`, `--without-associations` and `--chunk`.
+Also available: `--provider`, `--without-associations` and `--chunk`. The command fails if your model doesn't use the given environment or provider.
 
 ### Associations
 
@@ -296,7 +300,7 @@ public $syncModelCrmAssociateRules = [
 ```
 
 - **Properties** have the names of the [Pipedrive API v2](https://developers.pipedrive.com/docs/api/v1), and custom fields use their 40-character key.
-- **`email` and `phone`** set the primary email and phone of a person. Others that were added in Pipedrive are kept.
+- **`email` and `phone`** set the primary email and phone of a person. Others that were added in Pipedrive are kept. If the new value is already one of those, it becomes the primary one and the old primary is kept too.
 - **Unique search** needs at least one of these, or a custom field: `email`, `phone` or `name` for persons, `name` or `address` for organizations, `title` for deals, and `code` or `name` for products. You can add other properties to narrow it down.
 - **Associations** are fields in Pipedrive: a person has one organization, and a deal has one person and one organization. Use `true` for those, or `[['field' => 'custom field key']]` for a custom field.
 - **Types are strict.** Option fields take the id of the option, and a numeric custom field needs a real number, so add a `float` or `integer` cast to your model.

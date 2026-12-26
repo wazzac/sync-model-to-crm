@@ -558,7 +558,7 @@ class SalesforceController implements CrmControllerInterface, SupportsRestore
      * @param string $property
      * @param mixed $value
      * @return string
-     * @throws ConfigurationException
+     * @throws SyncModelToCrmException
      */
     private function soqlLiteral(string $property, mixed $value): string
     {
@@ -571,7 +571,8 @@ class SalesforceController implements CrmControllerInterface, SupportsRestore
             default => "'" . strtr((string) $value, ['\\' => '\\\\', "'" => "\\'", "\n" => '\\n', "\r" => '\\r', "\t" => '\\t']) . "'",
         };
         // the only unquoted values are those that were checked above, so nothing can be injected
-        return $literal ?? throw new ConfigurationException('The value of the unique search property `' . $property . '` is not a valid ' . $type . '.');
+        // one odd value should only fail its own sync, but retrying doesn't help
+        return $literal ?? throw new CrmApiException('The value of the unique search property `' . $property . '` is not a valid ' . $type . '.', 400);
     }
 
     /**
@@ -803,7 +804,7 @@ class SalesforceController implements CrmControllerInterface, SupportsRestore
             $response = $this->client->request($method, $url, $options);
             return [$response->getStatusCode(), (string) $response->getBody()];
         } catch (GuzzleException $e) {
-            throw new CrmApiException('Salesforce could not ' . $subject . '. Status: no response.', 0, null, $e);
+            throw $this->noResponse('Salesforce could not ' . $subject . '.', $e);
         }
     }
 

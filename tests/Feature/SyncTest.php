@@ -1,8 +1,11 @@
 <?php
 
 use GuzzleHttp\Psr7\Response;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Sleep;
 use Wazza\SyncModelToCrm\Events\ModelSyncedToCrm;
 use Wazza\SyncModelToCrm\Events\ModelSyncToCrmFailed;
 use Wazza\SyncModelToCrm\Exceptions\ConfigurationException;
@@ -100,6 +103,84 @@ describe('create and update', function () {
         hubspot(found(['77' => ['firstname' => 'Other']]));
         $this->user->syncToCrmCreate();
         expect(sent())->toBe(['POST ' . CONTACTS . '/search', 'POST ' . CONTACTS . '/search']);
+    });
+});
+
+it('searches a date without a time or timezone', function () {
+    $timezone = date_default_timezone_get();
+    date_default_timezone_set('Europe/Amsterdam');
+    try {
+        $this->user->mergeCasts(['email' => 'date']);
+        $this->user->email = '1990-05-01';
+        hubspot(found(), record('501', [], 201));
+        $this->user->syncToCrm();
+        expect(sentBody(0)['filterGroups'][0]['filters'][0]['value'])->toBe('1990-05-01');
+        expect(sentBody(1)['properties']['email'])->toBe('1990-05-01');
+    } finally {
+        date_default_timezone_set($timezone);
+    }
+});
+
+describe('simultaneous syncs', function () {
+    beforeEach(function () {
+        $this->entity = Entity::create(['name' => 'Acme', 'website' => 'acme.test']);
+        $this->user->update(['entity_id' => $this->entity->id]);
+        $this->lock = fn (string $table = 'entities', int $id = 1) => Cache::lock("sync-modeltocrm:hubspot:sandbox:$table:$id", 300);
+    });
+
+    it('locks unmapped records, and releases the locks', function () {
+        $free = [];
+        $check = function (string $table, Response $response) use (&$free) {
+            return function () use (&$free, $table, $response) {
+                $free[] = ($this->lock)($table)->get();
+                return $response;
+            };
+        };
+        FakeHubSpotController::$mock->append(
+            $check('users', found()), $check('users', record('501', [], 201)),
+            $check('entities', found()), $check('entities', record('20', [], 201)), $check('users', associations()), associated()
+        );
+        $this->user->syncToCrm();
+        // the associations don't lock the main record
+        expect($free)->toBe([false, false, false, false, true]);
+        expect(($this->lock)('entities')->get())->toBeTrue();
+    });
+
+    it('uses a company that was created while waiting for the lock', function () {
+        $done = false;
+        DB::listen(function ($query) use (&$done) {
+            if (!$done && str_starts_with($query->sql, 'select') && in_array('entities', $query->bindings, true)) {
+                $done = true;
+                mapToCrm($this->entity, '20', 'company');
+            }
+        });
+        hubspot(found(), record('501', [], 201), associations(), associated());
+        $this->user->syncToCrm();
+        expect(sent()[3])->toBe('PUT /crm/v4/objects/contacts/501/associations/companies/20');
+    });
+
+    it('fails temporarily when the other sync takes too long', function () {
+        Sleep::fake(syncWithCarbon: true);
+        ($this->lock)()->get();
+        hubspot(found(), record('501', [], 201));
+        expect(fn () => app(CrmSyncController::class)->setModel($this->user)->throwOnFailure()->execute(true))
+            ->toThrow(fn (CrmApiException $e) => expect($e->isRetryable())->toBeTrue()->and($e->getMessage())->toContain('Another sync'));
+        expect(($this->lock)()->get())->toBeFalse();
+    });
+
+    it('does not wait inside a transaction', function () {
+        ($this->lock)('users')->get();
+        hubspot(found(), record('501', [], 201));
+        DB::transaction(fn () => $this->user->syncToCrm(null, false));
+        expect(crmId($this->user))->toBe('501');
+    });
+
+    it('syncs without a lock when the cache fails', function () {
+        Cache::shouldReceive('getStore')->andReturn(new Illuminate\Cache\ArrayStore());
+        Cache::shouldReceive('lock')->andThrow(new RuntimeException('Connection refused'));
+        hubspot(found(), record('501', [], 201));
+        $this->user->syncToCrm(null, false);
+        expect(crmId($this->user))->toBe('501');
     });
 });
 
@@ -245,6 +326,26 @@ describe('failures', function () {
         'unknown object type' => [fn ($user) => $user->syncModelCrmRelatedObject = 'spaceship'],
         'controller without the contract' => [fn () => config(['sync_modeltocrm.api.providers.hubspot.controller' => stdClass::class])],
     ]);
+
+    it('throws a temporary failure first, so that the queue retries', function (int $sandbox, int $production) {
+        config(['sync_modeltocrm.http.max_retries' => 0]);
+        $this->user->syncModelCrmEnvironment = ['sandbox', 'production'];
+        hubspot(hubspotError($sandbox), hubspotError($production));
+        expect(fn () => app(CrmSyncController::class)->setModel($this->user)->throwOnFailure()->execute())
+            ->toThrow(fn (CrmApiException $e) => expect($e->getStatusCode())->toBe(503));
+    })->with([[401, 503], [503, 401]]);
+
+    it('never has property values in an exception', function () {
+        hubspot(found(), hubspotError(400, 'Email address jane@example.com is invalid'));
+        try {
+            app(CrmSyncController::class)->setModel($this->user)->throwOnFailure()->execute();
+            $this->fail('Nothing was thrown.');
+        } catch (CrmApiException $e) {
+            expect($e->getPrevious())->toBeNull();
+            expect($e->getMessage() . $e->getTraceAsString())->not->toContain('jane@example.com');
+            expect($e->getResponseBody())->toContain('jane@example.com');
+        }
+    });
 
     it('never logs property values', function () {
         config(['sync_modeltocrm.logging.level' => 3]);

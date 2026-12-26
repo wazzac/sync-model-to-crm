@@ -225,7 +225,18 @@ describe('searching', function () {
     it('refuses values that can not be searched', function (string $type, mixed $value) {
         hubspot(mBoard(mColumn('f', $type)));
         monday(new Boat(['name' => 'x']), ['name' => 'name'])->load(null, ['f' => $value]);
-    })->with([['numbers', 'abc'], ['phone', 'none'], ['checkbox', true], ['date', '2026-03-04'], ['dropdown', 'a']])->throws(ConfigurationException::class);
+    })->with([['checkbox', true], ['date', '2026-03-04'], ['dropdown', 'a']])->throws(ConfigurationException::class);
+
+    it('only fails the sync itself when a value can not be searched', function (string $type, string $value) {
+        hubspot(mBoard(mColumn('f', $type)));
+        try {
+            monday(new Boat(['name' => 'x']), ['name' => 'name'])->load(null, ['f' => $value]);
+            $this->fail('Nothing was thrown.');
+        } catch (CrmApiException $e) {
+            expect($e->isRetryable())->toBeFalse();
+            expect($e->getMessage())->not->toContain($value);
+        }
+    })->with([['numbers', 'abc'], ['phone', 'unknown']]);
 
     it('never searches with an empty value', function () {
         hubspot(mBoard());

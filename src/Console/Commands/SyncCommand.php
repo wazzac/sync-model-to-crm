@@ -64,6 +64,16 @@ class SyncCommand extends Command
         $associations = !$this->option('without-associations');
         $environments = $this->option('environment') ?: null;
         $providers = $this->option('provider') ?: null;
+
+        // anything the model doesn't use would be skipped without an error
+        $controller = app(CrmSyncController::class)->setModel($model);
+        foreach (['environment' => $controller->getEnvironments(), 'provider' => $controller->getProviders()] as $option => $available) {
+            if ($unknown = array_diff($this->option($option), $available)) {
+                $this->error('`' . $class . '` does not sync to ' . $option . ' `' . implode('`, `', $unknown) . '`. Available: ' . (implode(', ', $available) ?: 'none') . '.');
+                return self::FAILURE;
+            }
+        }
+
         $synced = 0;
         $failed = 0;
 

@@ -12,6 +12,9 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
+use Throwable;
+use Wazza\SyncModelToCrm\Exceptions\CrmApiException;
+use Wazza\SyncModelToCrm\Helpers\DateAttribute;
 use Wazza\SyncModelToCrm\Http\Controllers\Logger\LogController;
 
 use JsonException;
@@ -242,6 +245,24 @@ trait InteractsWithCrm
     }
 
     /**
+     * Create the exception for a request without a response, e.g. after a timeout.
+     *
+     * The original exception isn't added as the previous one. Its message can have the full url with
+     * personal data, and Laravel writes the whole chain to the log and the `failed_jobs` table.
+     *
+     * @param string $message
+     * @param Throwable $e
+     * @return CrmApiException
+     */
+    protected function noResponse(string $message, Throwable $e): CrmApiException
+    {
+        $this->logger->errorLow('No response: ' . $e->getMessage());
+        // the number tells what went wrong, without any personal data
+        $reason = preg_match('/^cURL error \d+/', $e->getMessage(), $matches) ? ' (' . $matches[0] . ')' : '';
+        return new CrmApiException($message . ' Status: no response' . $reason . '.');
+    }
+
+    /**
      * Get the scheme and host of the configured uri. The provider adds the paths itself.
      *
      * @param string|null $uri
@@ -289,7 +310,6 @@ trait InteractsWithCrm
      */
     protected function isDateAttribute(Model $model, ?string $attribute): bool
     {
-        $cast = $model->getCasts()[$attribute] ?? null;
-        return is_string($cast) && in_array(explode(':', $cast)[0], ['date', 'immutable_date'], true);
+        return DateAttribute::isDateOnly($model, $attribute);
     }
 }

@@ -584,10 +584,11 @@ class HubSpotController implements CrmControllerInterface, SupportsRestore
      * @param string $action
      * @param int $status
      * @param string|null $body
-     * @param Exception|null $previous
+     * @param Exception|null $original Only its message is logged. Its response summary can have personal data,
+     *  so it isn't added as the previous exception, because Laravel writes the whole chain to the log.
      * @return CrmApiException
      */
-    private function apiException(string $action, int $status, ?string $body, ?Exception $previous = null): CrmApiException
+    private function apiException(string $action, int $status, ?string $body, ?Exception $original = null): CrmApiException
     {
         $error = json_decode((string) $body, true);
         $error = is_array($error) ? $error : [];
@@ -598,9 +599,9 @@ class HubSpotController implements CrmControllerInterface, SupportsRestore
                 $message .= ', ' . $detail . ': ' . $error[$detail];
             }
         }
-        $this->logger->errorLow('HubSpot response: ' . ($error['message'] ?? 'none'));
+        $this->logger->errorLow('HubSpot response: ' . ($error['message'] ?? $original?->getMessage() ?? 'none'));
 
-        return new CrmApiException($message . '.', $status, $body, $previous);
+        return new CrmApiException($message . '.', $status, $body);
     }
 
     /**
