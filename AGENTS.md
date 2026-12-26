@@ -1,0 +1,87 @@
+# AGENTS.md
+
+Guidance for coding agents working in this repository. This is the single shared source of truth: tool-specific files such as `CLAUDE.md` point here, so add anything that applies to every agent to this file.
+
+## Project
+
+`wazza/sync-model-to-crm`: a Laravel 12 and 13 package (PHP ^8.2, namespace `Wazza\SyncModelToCrm`) that keeps Eloquent models in sync with CRM records. HubSpot is the only provider so far.
+
+This package writes to other people's live CRM data. A wrong match overwrites somebody's customer, and a missed match creates a duplicate. Treat changes to loading, matching, association removal and deleting with particular care.
+
+## Commands
+
+```bash
+composer install
+
+composer test                                  # all tests (vendor/bin/pest)
+composer test-coverage                         # needs a coverage driver
+vendor/bin/pest tests/Feature/SyncTest.php     # one file
+vendor/bin/pest --filter="conflict"            # tests by name
+composer validate --strict                     # also runs in CI
+composer audit                                 # also runs in CI
+```
+
+- There is no linter or static analyser. Follow the style of the surrounding code.
+- `composer.lock` is generated on PHP 8.5 and needs PHP 8.4 or higher to install, because of Pest 5. To test an older stack, use `composer update` with narrower constraints in a copy of the repo.
+- CI covers PHP 8.2 to 8.5, Laravel 12 and 13, and HubSpot client 10.2, 13 and 15.
+
+## Architecture
+
+### Request flow
+
+1. **Entry points**: the traits `HasCrmSync` (manual), `ShouldSyncToCrmOnSave` and `ShouldSyncToCrmOnDelete` (automatic), the `SyncModelToCrm` facade, the `sync-modeltocrm:sync` command, and `Jobs/SyncModelToCrmJob`. The automatic traits go through `Helpers/CrmSyncDispatcher`, which picks the queue or an inline sync.
+2. **`Http/Controllers/CrmSyncController`** is the provider-independent service. Despite the namespace it isn't an HTTP controller, and the package has no routes. It loops over the model's environments and providers, decides on the action, and maintains the id mapping and associations.
+3. **`Http/Controllers/CrmProviders/HubSpotController`** implements `Http/Contracts/CrmControllerInterface` and is the only code that talks to HubSpot.
+4. **`Models/SmtcExternalKeyLookup`** maps a local model to its CRM record, per provider and environment.
+
+### Which action runs
+
+`CrmSyncController::applyAction()` runs at most one action:
+
+| CRM record | Requested | Model state | Result |
+| --- | --- | --- | --- |
+| Not found | create | any | create |
+| Found | update | any | update |
+| Found | delete | soft deleted | `delete(true)`: applies the `soft_delete` properties |
+| Found | delete | hard deleted (`exists` is false) | `delete(false)`: archives, if the `hard_delete` rule is on |
+| Found | restore | not deleted | `restore()`, or `update()` for providers without `SupportsRestore` |
+
+### Finding the CRM record
+
+By the mapped id first. If HubSpot returns 404, or there is no mapping, by the unique search filters. A `409` on create that names an existing id updates that record instead, because new records take a moment to show up in HubSpot's search.
+
+### Errors
+
+- `ConfigurationException` always throws, because retrying can't fix it.
+- `CrmApiException` is logged, announced with `ModelSyncToCrmFailed` and by default not thrown, so a CRM outage never stops a model from being saved. The queue job uses `throwOnFailure()`, so the queue can retry.
+- Both extend `SyncModelToCrmException`.
+
+## Rules
+
+- **Never treat an API error as "not found".** Only a real 404 or an empty search result may lead to a create. Anything else must throw, otherwise an outage creates duplicates.
+- **Never search with an empty filter value or without filters.** HubSpot could return an unrelated record, which would then be overwritten.
+- **Never log property values or tokens, or put them in exception messages.** Log property names. HubSpot's own error messages can repeat values, so they are only logged at level 3. A test checks this.
+- **Don't make `CrmSyncController` a singleton.** It holds the state of one sync, which would leak into the next in queue workers and Octane.
+- **Call the HubSpot client with named arguments.** Client v14 swapped the first two parameters of `update()`, and both are strings.
+- **Don't add methods to `CrmControllerInterface`** in a minor release, because it breaks custom providers. Use an optional interface such as `SupportsRestore`.
+- **Only retry a create after a 429.** After a server error the record may exist already.
+
+## Behaviour to keep in mind
+
+- **Associations are led by the local model.** `associate()` removes the record's other associations of the same object type. `$keepObjectIds` protects targets of other rules, and `null` disables removal when not every target is known. New associations are added before old ones are removed.
+- **HubSpot adds its own association types** (unlabeled and primary), so extra remote types count as a match.
+- **`update()` sends only the properties that differ** from the loaded record. `null`, an empty string and a missing property are equal.
+- **Hard deletes never use the queue**, because a worker can't load the model any more.
+- **A restore with both automatic traits syncs twice**: Eloquent's `restore()` saves the model first.
+- **`object_type` in the mapping table is the model's table name**, not its class. Renaming a table orphans its mappings.
+- **The `object_id` column type is chosen at migration time** from `db.primary_key_format`, and applies to all models.
+- **`mergeConfigFrom()` is shallow.** An app with an older published config misses new nested keys, so always read those with a default.
+- **HubSpot ignores a `lifecyclestage` that moves backwards** unless the property is cleared first.
+
+## Conventions
+
+- Include a test with code changes. Tests use Pest and in-memory SQLite through Testbench.
+- `tests/Fixtures/FakeHubSpotController.php` runs the real HubSpot client against queued responses. Queue them with the helpers in `tests/Pest.php` (`hubspot()`, `record()`, `found()`), and assert on `sent()` and `sentBody()`. A request without a queued response fails.
+- Prefix PR titles with `Feat` or `Fix` (`CONTRIBUTING.md`).
+- CI runs on `main` and `develop/**`. Release work uses `develop/vX.Y.Z` branches, with commit messages prefixed by the branch name.
+- Record user-facing changes in `CHANGELOG.md` under the release version, and keep `README.md`, `.env.example` and the config comments accurate when behaviour changes.

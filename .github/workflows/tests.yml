@@ -1,0 +1,87 @@
+name: Tests
+
+on:
+  push:
+    branches: [ main, develop/** ]
+  pull_request:
+    branches: [ main, develop/** ]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.2', '8.3', '8.4', '8.5']
+        laravel: ['12.*', '13.*']
+        hubspot: ['^15.0']
+        include:
+          - laravel: '12.*'
+            testbench: '10.*'
+          - laravel: '13.*'
+            testbench: '11.*'
+          # The oldest supported HubSpot client, and the last one before `update()` changed
+          - php: '8.3'
+            laravel: '12.*'
+            testbench: '10.*'
+            hubspot: '10.2.*'
+          - php: '8.4'
+            laravel: '13.*'
+            testbench: '11.*'
+            hubspot: '^13.0'
+        exclude:
+          # Laravel 13 requires PHP 8.3 or higher
+          - php: '8.2'
+            laravel: '13.*'
+
+    name: PHP ${{ matrix.php }} - Laravel ${{ matrix.laravel }} - HubSpot ${{ matrix.hubspot }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: dom, curl, libxml, mbstring, zip, pdo, sqlite, pdo_sqlite
+          coverage: none
+
+      - name: Install dependencies
+        run: |
+          composer require "laravel/framework:${{ matrix.laravel }}" "hubspot/api-client:${{ matrix.hubspot }}" --no-interaction --no-update
+          composer require --dev "orchestra/testbench:${{ matrix.testbench }}" --no-interaction --no-update
+          composer update --prefer-stable --prefer-dist --no-interaction
+
+      - name: List installed dependencies
+        run: composer show -D
+
+      - name: Execute tests
+        run: vendor/bin/pest
+
+  composer-checks:
+    runs-on: ubuntu-latest
+    name: Composer Checks
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          # composer.lock is generated on the newest PHP, and needs PHP 8.4 or higher to install
+          php-version: '8.5'
+          coverage: none
+
+      - name: Validate composer.json and composer.lock
+        run: composer validate --strict
+
+      - name: Install dependencies
+        run: composer install --prefer-dist --no-interaction
+
+      - name: Check dependencies for security advisories
+        run: composer audit
