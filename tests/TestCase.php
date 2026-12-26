@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Schema;
 use Orchestra\Testbench\TestCase as OrchestraTestCase;
 use Wazza\SyncModelToCrm\Providers\SyncModelToCrmServiceProvider;
 use Wazza\SyncModelToCrm\Tests\Fixtures\FakeHubSpotController;
+use Wazza\SyncModelToCrm\Tests\Fixtures\FakeMondayController;
 use Wazza\SyncModelToCrm\Tests\Fixtures\FakePipedriveController;
 use Wazza\SyncModelToCrm\Tests\Fixtures\FakeSalesforceController;
 use Wazza\SyncModelToCrm\Tests\Fixtures\FakeZohoController;
@@ -74,6 +75,10 @@ abstract class TestCase extends OrchestraTestCase
         $app['config']->set('sync_modeltocrm.api.providers.zohocrm.controller', FakeZohoController::class);
         $app['config']->set('sync_modeltocrm.api.providers.zohocrm.sandbox', [
             'baseuri' => 'https://accounts.zoho.eu', 'client_id' => 'client', 'client_secret' => 'zoho-secret', 'refresh_token' => 'zoho-refresh',
+        ]);
+        $app['config']->set('sync_modeltocrm.api.providers.monday.controller', FakeMondayController::class);
+        $app['config']->set('sync_modeltocrm.api.providers.monday.sandbox', [
+            'access_token' => 'monday-token', 'boards' => ['contact' => '11', 'account' => 22, 'deal' => '33'],
         ]);
         $app['config']->set('cache.default', 'array');
         $app['config']->set('app.key', 'base64:' . base64_encode(str_repeat('k', 32)));

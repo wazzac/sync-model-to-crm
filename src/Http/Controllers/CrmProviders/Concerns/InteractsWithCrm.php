@@ -217,6 +217,10 @@ trait InteractsWithCrm
         if ($response->getStatusCode() === 429) {
             return true;
         }
+        // the CRM recognizes a repeated request by this header, so nothing can happen twice
+        if ($request->hasHeader('Idempotency-Key')) {
+            return in_array($response->getStatusCode(), [409, 423, 500, 502, 503, 504], true);
+        }
         // some searches are a POST as well (`/coql` is Zoho's query language)
         $repeatable = $request->getMethod() !== 'POST' || preg_match('#/(search|coql)$#', $request->getUri()->getPath());
         return $repeatable && in_array($response->getStatusCode(), [500, 502, 503, 504], true);

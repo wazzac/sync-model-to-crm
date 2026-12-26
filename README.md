@@ -30,6 +30,7 @@ Keep your Laravel Eloquent models in sync with your CRM. Describe on the model w
 | **Pipedrive** | Persons, organizations, deals and products |
 | **Salesforce** | Contacts, accounts, leads, opportunities, cases, products and custom objects |
 | **Zoho CRM** | Contacts, accounts, leads, deals, cases, products, vendors and custom modules |
+| **monday.com** | Items on any board, such as the contacts, accounts, leads and deals of monday CRM |
 
 A model can sync to all of them at the same time. You can also [add your own provider](#adding-a-crm-provider).
 
@@ -41,6 +42,7 @@ A model can sync to all of them at the same time. You can also [add your own pro
 - **Pipedrive**: a personal API token
 - **Salesforce**: an edition with API access, and an external client app with the client credentials flow
 - **Zoho CRM**: a self client with a refresh token
+- **monday.com**: a personal API token
 
 ## 🚀 Installation
 
@@ -70,6 +72,10 @@ SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_PRODUCTION_URI=https://accounts.zoho.com
 SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_PRODUCTION_CLIENT_ID=xxx
 SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_PRODUCTION_CLIENT_SECRET=xxx
 SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_PRODUCTION_REFRESH_TOKEN=xxx
+
+# and/or monday.com
+SYNC_MODEL_TO_CRM_PROVIDER_MONDAY_PRODUCTION_TOKEN=xxx
+SYNC_MODEL_TO_CRM_PROVIDER_MONDAY_PRODUCTION_BOARD_CONTACT=1234567890
 ```
 
 ### 3. Set the primary key format (UUID or ULID models only)
@@ -167,7 +173,7 @@ class User extends Model
 }
 ```
 
-That's it: saving, deleting or restoring a `User` now updates HubSpot. The related `Entity` needs its own mapping too. For the other CRMs, see [Using Pipedrive](#using-pipedrive), [Using Salesforce](#using-salesforce) and [Using Zoho CRM](#using-zoho-crm).
+That's it: saving, deleting or restoring a `User` now updates HubSpot. The related `Entity` needs its own mapping too. For the other CRMs, see [Using Pipedrive](#using-pipedrive), [Using Salesforce](#using-salesforce), [Using Zoho CRM](#using-zoho-crm) and [Using monday.com](#using-mondaycom).
 
 ### Model properties
 
@@ -177,7 +183,7 @@ All properties must be `public`.
 | --- | --- | --- |
 | `$syncModelCrmPropertyMapping` | Yes | Local attributes and their CRM properties, per provider. Without it, the model isn't synced. |
 | `$syncModelCrmUniqueSearch` | Recommended | Finds an existing CRM record when the model isn't mapped yet. All properties must match. Without it, or if a value is empty, a new record is created. |
-| `$syncModelCrmRelatedObject` | Recommended | `contact`, `company`, `deal`, `ticket`, `product`, `line_item`, or a HubSpot custom object such as `2-3465404`. For Pipedrive: `person`, `organization`, `deal` or `product`. For Salesforce: `contact`, `account`, `lead`, `opportunity`, `case`, `product`, or a custom object such as `Car__c`. For Zoho CRM: `contact`, `account`, `lead`, `deal`, `case`, `product`, `vendor`, or the API name of a custom module such as `Cars`. Can be an array with a type per provider. Defaults to the `object_table_mapping` config. |
+| `$syncModelCrmRelatedObject` | Recommended | `contact`, `company`, `deal`, `ticket`, `product`, `line_item`, or a HubSpot custom object such as `2-3465404`. For Pipedrive: `person`, `organization`, `deal` or `product`. For Salesforce: `contact`, `account`, `lead`, `opportunity`, `case`, `product`, or a custom object such as `Car__c`. For Zoho CRM: `contact`, `account`, `lead`, `deal`, `case`, `product`, `vendor`, or the API name of a custom module such as `Cars`. For monday.com: a type from the `boards` config, or a board id. Can be an array with a type per provider. Defaults to the `object_table_mapping` config. |
 | `$syncModelCrmEnvironment` | No | One or more environments, e.g. `['sandbox', 'production']`. Defaults to the config. |
 | `$syncModelCrmActiveRules` | No | Extra CRM properties to set when a record is created or restored. |
 | `$syncModelCrmDeleteRules` | No | What to do on soft and hard deletes. A missing or `false` rule does nothing. |
@@ -382,9 +388,58 @@ The refresh token doesn't expire. The package uses it to request access tokens, 
 - **`null` values are skipped**, so the value in Zoho stays. Set `SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_CLEAR_NULL_VALUES=true` to clear it instead.
 - **New fields** are picked up automatically. After changing the type of an existing field, run `php artisan cache:clear`, as types are cached for a day.
 
+### Using monday.com
+
+monday.com has no fixed objects: a record is an item on a board, and its properties are columns. So first tell the package which board has your contacts, accounts, leads and deals. A board's id is the number in its url.
+
+```dotenv
+SYNC_MODEL_TO_CRM_PROVIDER_MONDAY_PRODUCTION_TOKEN=xxx
+SYNC_MODEL_TO_CRM_PROVIDER_MONDAY_PRODUCTION_BOARD_CONTACT=1234567890
+SYNC_MODEL_TO_CRM_PROVIDER_MONDAY_PRODUCTION_BOARD_ACCOUNT=1234567891
+```
+
+You can add other types to `boards` in the config. Then use the `monday` key, with the column ids as properties:
+
+```php
+public $syncModelCrmRelatedObject = ['monday' => 'contact'];
+
+public $syncModelCrmPropertyMapping = [
+    'monday' => [
+        'name' => 'name', // required, the name of the item
+        'email' => 'contact_email',
+        'loyalty_number' => 'text_mkabc123',
+    ],
+];
+
+public $syncModelCrmUniqueSearch = [
+    'monday' => ['email' => 'contact_email'],
+];
+
+public $syncModelCrmAssociateRules = [
+    ['assocMethod' => 'entity', 'provider' => ['monday' => true]],
+];
+```
+
+Copy your token in monday.com under **Developers > API token**. To see the column ids of a board, run this in the [API playground](https://developer.monday.com/api-reference/docs/api-playground):
+
+```graphql
+query { boards(ids: 1234567890) { columns { id title type } } }
+```
+
+- **Column ids can differ per board**, but your mapping is the same for every environment. So a sandbox board needs the same column ids. Try duplicating the real board, and check the ids afterwards.
+- **The user of the token must see the whole board.** An item that's hidden from that user looks like it doesn't exist, so it would be created again.
+- **Unique search** works with the name, email, phone, text, long text, number and status columns. It's an exact match that ignores capitals. If more than one item matches, the lowest id is used.
+- **Phone numbers** need their country code, such as `+12025550169`. To also set the flag, map an attribute that returns `['phone' => '+12025550169', 'countryShortName' => 'US']`.
+- **Status and dropdown** columns take the text of a label that exists on the board.
+- **Other columns**, such as people or location, take an array in the [format of monday.com](https://developer.monday.com/api-reference/reference/column-types-reference).
+- **Associations** use connect boards columns. With `true`, the package finds the column that's connected to the other board. If there's more than one, use `[['field' => 'connect_boards_1']]`. Links to other items of that board are removed, and links to other boards are kept.
+- **Moved items** aren't created again. If someone moves an item to another board, its syncs fail until you change the mapping.
+- **`null` values are skipped**, so the value in monday.com stays. Set `SYNC_MODEL_TO_CRM_PROVIDER_MONDAY_CLEAR_NULL_VALUES=true` to clear it instead.
+- **API versions expire.** monday.com releases one every quarter and supports each for a limited time. Set `SYNC_MODEL_TO_CRM_PROVIDER_MONDAY_API_VERSION` to move to a newer one.
+
 ### Value conversion
 
-For HubSpot. Pipedrive keeps numbers and booleans as they are, and has no milliseconds in its dates. For Salesforce and Zoho CRM, the type of the field decides the format.
+For HubSpot. Pipedrive keeps numbers and booleans as they are, and has no milliseconds in its dates. For Salesforce, Zoho CRM and monday.com, the type of the field decides the format.
 
 | Local value | Sent to HubSpot |
 | --- | --- |
@@ -472,7 +527,7 @@ There are no database changes, and your models keep working. Please check these 
 - **The default log level is now 1** instead of 3. Set `SYNC_MODEL_TO_CRM_LOG_LEVEL=3` to see everything again.
 - **`CrmSyncController` is no longer a singleton.** Chain the calls on one instance, rather than calling `app(CrmSyncController::class)` for each step.
 - **A `baseuri` in your config is now used.** It was ignored before. Leave it at the default unless you use a proxy.
-- **Did you publish the config?** Then copy the new `pipedrive`, `salesforce` or `zohocrm` section from [the package's config](config/sync_modeltocrm.php) before using that CRM. Your `api` section replaces the default one completely.
+- **Did you publish the config?** Then copy the new `pipedrive`, `salesforce`, `zohocrm` or `monday` section from [the package's config](config/sync_modeltocrm.php) before using that CRM. Your `api` section replaces the default one completely.
 - **The HubSpot client can now be v10 up to v15.** If your own code uses the client, pin the version you need with `composer require hubspot/api-client:^10.2`.
 
 See the [changelog](CHANGELOG.md) for everything else.
@@ -482,10 +537,11 @@ See the [changelog](CHANGELOG.md) for everything else.
 | Problem | Solution |
 | --- | --- |
 | Nothing happens | Set the log level to `3` and check the log. The mapping may be missing, or not `public` |
-| "No provider controller found for `pipedrive`", `salesforce` or `zohocrm` | Your published config is from an older version. See [Upgrading](#-upgrading-from-v12) |
+| "No provider controller found for `pipedrive`", `salesforce`, `zohocrm` or `monday` | Your published config is from an older version. See [Upgrading](#-upgrading-from-v12) |
 | Status 401 | The token of that environment is missing or wrong. Run `php artisan config:clear` after changing `.env` |
 | Status 403 | The HubSpot app is missing a scope for this object, or the CRM doesn't allow it for this user or account |
 | "has no field" | The Salesforce or Zoho field name is wrong, or the user has no access to the field |
+| "No monday.com board configured" | Add the board id of this object type to `.env` or the `boards` config |
 | "OAUTH_SCOPE_MISMATCH" | The Zoho refresh token misses a scope. Generate a new one, see [Using Zoho CRM](#using-zoho-crm) |
 | Status 400 | A mapped property doesn't exist in the CRM, or has an invalid value. Log level `3` shows the CRM's explanation |
 | Duplicate records | Set `$syncModelCrmUniqueSearch`, and use the queue so that a model isn't synced twice at the same time |

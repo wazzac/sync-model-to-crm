@@ -4,7 +4,7 @@ Guidance for coding agents working in this repository. This is the single shared
 
 ## Project
 
-`wazza/sync-model-to-crm`: a Laravel 12 and 13 package (PHP ^8.2, namespace `Wazza\SyncModelToCrm`) that keeps Eloquent models in sync with CRM records. It supports HubSpot, Pipedrive, Salesforce and Zoho CRM.
+`wazza/sync-model-to-crm`: a Laravel 12 and 13 package (PHP ^8.2, namespace `Wazza\SyncModelToCrm`) that keeps Eloquent models in sync with CRM records. It supports HubSpot, Pipedrive, Salesforce, Zoho CRM and monday.com.
 
 This package writes to other people's live CRM data. A wrong match overwrites somebody's customer, and a missed match creates a duplicate. Treat changes to loading, matching, association removal and deleting with particular care.
 
@@ -31,7 +31,7 @@ composer audit                                 # also runs in CI
 
 1. **Entry points**: the traits `HasCrmSync` (manual), `ShouldSyncToCrmOnSave` and `ShouldSyncToCrmOnDelete` (automatic), the `SyncModelToCrm` facade, the `sync-modeltocrm:sync` command, and `Jobs/SyncModelToCrmJob`. The automatic traits go through `Helpers/CrmSyncDispatcher`, which picks the queue or an inline sync.
 2. **`Http/Controllers/CrmSyncController`** is the provider-independent service. Despite the namespace it isn't an HTTP controller, and the package has no routes. It loops over the model's environments and providers, decides on the action, and maintains the id mapping and associations.
-3. **`Http/Controllers/CrmProviders/HubSpotController`**, **`PipedriveController`**, **`SalesforceController`** and **`ZohoController`** implement `Http/Contracts/CrmControllerInterface`, and are the only code that talks to a CRM. They share `Concerns/InteractsWithCrm`: the loaded records, http client, timeouts and retries.
+3. **`Http/Controllers/CrmProviders/HubSpotController`**, **`PipedriveController`**, **`SalesforceController`**, **`ZohoController`** and **`MondayController`** implement `Http/Contracts/CrmControllerInterface`, and are the only code that talks to a CRM. They share `Concerns/InteractsWithCrm`: the loaded records, http client, timeouts and retries.
 4. **`Models/SmtcExternalKeyLookup`** maps a local model to its CRM record, per provider and environment.
 
 ### Which action runs
@@ -86,6 +86,17 @@ By the mapped id first. If the CRM returns 404, or there is no mapping, by the u
 - **Only refresh the token for `TOKEN_ERRORS`.** A missing scope is a `401` too, and Zoho allows 10 new tokens in 10 minutes.
 - **There is no association API.** `associate()` sets a lookup field, which `lookupField()` finds in the field metadata.
 
+### monday.com
+
+- Uses the **GraphQL API** with plain Guzzle. Every docs page has a Markdown version (add `.md`), and the public schema is at `https://api.monday.com/v2/get_schema?format=sdl`. Validate the query constants against it after changing them.
+- **An object type is a board**, from `boards` in the config. A numeric type is a board id.
+- **Never use `items_page_by_column_values`.** It matches the display text of an email column, not the address, so it would miss items. `searchRule()` uses `contains_text`, and `load()` compares the complete values.
+- **Errors have status 200**, sometimes with partial data. Any error throws, except when `create_item` returned an id: the item exists then, so its id must be mapped.
+- **Every request has an `Idempotency-Key`**, so `shouldRetry()` can retry a create after a server error too. Always use a new key for a new request, because monday.com replays the stored response.
+- **Archived and deleted items can still be loaded**, so check `state`. An item on another board throws, because creating it again would be a duplicate.
+- **Connect boards columns hold many links**, also to other boards. `associate()` only removes links to the target's board.
+- **The date `value` is UTC**, but its `text` is in the timezone of the user.
+
 ## Rules
 
 - **Never treat an API error as "not found".** Only a real 404 or an empty search result may lead to a create. Anything else must throw, otherwise an outage creates duplicates.
@@ -94,7 +105,7 @@ By the mapped id first. If the CRM returns 404, or there is no mapping, by the u
 - **Don't make `CrmSyncController` a singleton.** It holds the state of one sync, which would leak into the next in queue workers and Octane.
 - **Call the HubSpot client with named arguments.** Client v14 swapped the first two parameters of `update()`, and both are strings.
 - **Don't add methods to `CrmControllerInterface`** in a minor release, because it breaks custom providers. Use an optional interface such as `SupportsRestore`.
-- **Only retry a create after a 429.** After a server error the record may exist already.
+- **Only retry a create after a 429.** After a server error the record may exist already. The exception is a request with an `Idempotency-Key`, if the CRM supports that.
 
 ## Behaviour to keep in mind
 
@@ -111,7 +122,7 @@ By the mapped id first. If the CRM returns 404, or there is no mapping, by the u
 ## Conventions
 
 - Include a test with code changes. Tests use Pest and in-memory SQLite through Testbench.
-- `tests/Fixtures/FakeHubSpotController.php` runs the real HubSpot client against queued responses, and `FakePipedriveController.php`, `FakeSalesforceController.php` and `FakeZohoController.php` share its queue and history. Queue them with the helpers in `tests/Pest.php` (`hubspot()`, `record()`, `found()`), and assert on `sent()` and `sentBody()`. A request without a queued response fails.
+- `tests/Fixtures/FakeHubSpotController.php` runs the real HubSpot client against queued responses, and `FakePipedriveController.php`, `FakeSalesforceController.php`, `FakeZohoController.php` and `FakeMondayController.php` share its queue and history. Queue them with the helpers in `tests/Pest.php` (`hubspot()`, `record()`, `found()`), and assert on `sent()` and `sentBody()`. A request without a queued response fails.
 - Prefix PR titles with `Feat` or `Fix` (`CONTRIBUTING.md`).
 - CI runs on `main` and `develop/**`. Release work uses `develop/vX.Y.Z` branches, with commit messages prefixed by the branch name.
 - Record user-facing changes in `CHANGELOG.md` under the release version, and keep `README.md`, `.env.example` and the config comments accurate when behaviour changes.

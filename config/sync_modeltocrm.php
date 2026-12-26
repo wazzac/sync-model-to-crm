@@ -1,6 +1,7 @@
 <?php
 
 use Wazza\SyncModelToCrm\Http\Controllers\CrmProviders\HubSpotController;
+use Wazza\SyncModelToCrm\Http\Controllers\CrmProviders\MondayController;
 use Wazza\SyncModelToCrm\Http\Controllers\CrmProviders\PipedriveController;
 use Wazza\SyncModelToCrm\Http\Controllers\CrmProviders\SalesforceController;
 use Wazza\SyncModelToCrm\Http\Controllers\CrmProviders\ZohoController;
@@ -187,6 +188,47 @@ return [
                     'client_id'     => env('SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_SANDBOX_CLIENT_ID'),
                     'client_secret' => env('SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_SANDBOX_CLIENT_SECRET'),
                     'refresh_token' => env('SYNC_MODEL_TO_CRM_PROVIDER_ZOHOCRM_SANDBOX_REFRESH_TOKEN'),
+                ],
+            ],
+            'monday' => [
+                'controller' => MondayController::class,
+
+                // monday.com supports a version for some quarters only, so update it now and then
+                'api_version' => env('SYNC_MODEL_TO_CRM_PROVIDER_MONDAY_API_VERSION', '2026-10'),
+
+                // false: a local `null` is left out, so the value in monday.com stays.
+                // true:  a local `null` clears the value in monday.com.
+                'clear_null_values' => env('SYNC_MODEL_TO_CRM_PROVIDER_MONDAY_CLEAR_NULL_VALUES', false),
+
+                // CRM object type => local table name (singular or plural)
+                'object_table_mapping' => [
+                    'contact' => 'user',
+                    'account' => 'entity',
+                    'lead'    => 'lead',
+                    'deal'    => 'order',
+                ],
+
+                // The access token is a personal API token (monday.com > Developers > API token).
+                // `boards` has the board id of every object type. Add your own types if you need more.
+                'production' => [
+                    'baseuri'       => env('SYNC_MODEL_TO_CRM_PROVIDER_MONDAY_PRODUCTION_URI', 'https://api.monday.com'),
+                    'access_token'  => env('SYNC_MODEL_TO_CRM_PROVIDER_MONDAY_PRODUCTION_TOKEN'),
+                    'boards' => [
+                        'contact' => env('SYNC_MODEL_TO_CRM_PROVIDER_MONDAY_PRODUCTION_BOARD_CONTACT'),
+                        'account' => env('SYNC_MODEL_TO_CRM_PROVIDER_MONDAY_PRODUCTION_BOARD_ACCOUNT'),
+                        'lead'    => env('SYNC_MODEL_TO_CRM_PROVIDER_MONDAY_PRODUCTION_BOARD_LEAD'),
+                        'deal'    => env('SYNC_MODEL_TO_CRM_PROVIDER_MONDAY_PRODUCTION_BOARD_DEAL'),
+                    ],
+                ],
+                'sandbox' => [
+                    'baseuri'       => env('SYNC_MODEL_TO_CRM_PROVIDER_MONDAY_SANDBOX_URI', 'https://api.monday.com'),
+                    'access_token'  => env('SYNC_MODEL_TO_CRM_PROVIDER_MONDAY_SANDBOX_TOKEN'),
+                    'boards' => [
+                        'contact' => env('SYNC_MODEL_TO_CRM_PROVIDER_MONDAY_SANDBOX_BOARD_CONTACT'),
+                        'account' => env('SYNC_MODEL_TO_CRM_PROVIDER_MONDAY_SANDBOX_BOARD_ACCOUNT'),
+                        'lead'    => env('SYNC_MODEL_TO_CRM_PROVIDER_MONDAY_SANDBOX_BOARD_LEAD'),
+                        'deal'    => env('SYNC_MODEL_TO_CRM_PROVIDER_MONDAY_SANDBOX_BOARD_DEAL'),
+                    ],
                 ],
             ],
             // more providers to follow...
